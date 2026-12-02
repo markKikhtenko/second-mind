@@ -332,20 +332,19 @@ async def test_iteration_limit_and_cancellation(container: Container) -> None:
     assert "лимит" in limited.text.casefold()
     assert len(limited.tool_events) == 1
 
+    started = asyncio.Event()
+
     class SlowLLM:
         async def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> dict[str, Any]:
+            started.set()
             await asyncio.sleep(30)
             return {"content": "Поздно", "tool_calls": []}
 
     container.chat.llm = SlowLLM()  # type: ignore[assignment]
     task = asyncio.create_task(container.chat.reply("Обычный долгий диалог"))
-    run_id = None
-    for _ in range(50):
-        await asyncio.sleep(0.01)
-        running = container.chat.status()["running"]
-        if running:
-            run_id = running[0]
-            break
+    await asyncio.wait_for(started.wait(), timeout=5)
+    running = container.chat.status()["running"]
+    run_id = running[0] if running else None
     assert run_id and container.chat.cancel(run_id)
     with pytest.raises(asyncio.CancelledError):
         await task
