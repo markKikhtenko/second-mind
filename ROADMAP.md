@@ -47,6 +47,17 @@
 - [x] One shared LM Studio Runtime for all agent profiles
 - [x] Desktop, Telegram and MCP reuse the same tools and policy layer
 
+## 0.4.1 — Stabilization and agent quality
+
+- [x] GUI-applied LM Studio/Bionic address, unsaved-address model discovery and connection test
+- [x] Real model IDs, LLM/embedding separation and visible availability/load status
+- [x] Human task search in Tool Registry, MCP and agent profiles without user-facing UUIDs
+- [x] Date-only task deadlines, local time context and backward-compatible SQLite migration
+- [x] Current-message priority, duplicate mutation suppression and partial-failure disclosure
+- [x] Revised 19-Skill library with user override preservation
+- [x] Dynamic chat message sizing, compact traces, live stages and cancellation controls
+- [x] Installer/pytest data isolation from the real user profile
+
 ## 0.5 — Retrieval and knowledge
 
 - [ ] Local embedding adapter and hybrid semantic/lexical ranking

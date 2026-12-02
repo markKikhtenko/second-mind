@@ -28,6 +28,7 @@ AGENTS: dict[str, AgentDefinition] = {
             "create_task",
             "update_task",
             "get_tasks",
+            "search_tasks",
             "complete_task",
             "save_memory",
             "search_memory",
@@ -53,6 +54,7 @@ AGENTS: dict[str, AgentDefinition] = {
             "create_task",
             "update_task",
             "get_tasks",
+            "search_tasks",
             "complete_task",
             "create_reminder",
             "get_projects",
@@ -65,4 +67,3 @@ AGENTS: dict[str, AgentDefinition] = {
         tools=("search_documents", "save_memory", "create_task"),
     ),
 }
-

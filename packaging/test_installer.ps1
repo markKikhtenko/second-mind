@@ -20,7 +20,6 @@ New-Item -ItemType Directory -Path $ResolvedTestRoot | Out-Null
 
 $InstallDir = Join-Path $ResolvedTestRoot "application"
 $CoreProcess = $null
-$ControlDataCreated = $false
 $ApiBaseUrl = "http://127.0.0.1:$ApiPort"
 
 function Install-SecondMind([string]$Installer, [bool]$RequireUpdater) {
@@ -176,21 +175,11 @@ try {
 
     if ($PreviousInstaller) {
         $UpgradeData = Join-Path $ResolvedTestRoot "upgrade-data"
-        $ControlData = Join-Path $env:LOCALAPPDATA "Second Mind\Second Mind"
-        $ResolvedControlData = [System.IO.Path]::GetFullPath($ControlData)
-        $ResolvedLocalAppData = [System.IO.Path]::GetFullPath($env:LOCALAPPDATA)
-        if (-not $ResolvedControlData.StartsWith($ResolvedLocalAppData, [System.StringComparison]::OrdinalIgnoreCase)) {
-            throw "Previous-version control directory escaped LOCALAPPDATA."
-        }
-        if (Test-Path -LiteralPath $ResolvedControlData) {
-            throw "Refusing to overwrite existing user data at $ResolvedControlData."
-        }
-        New-Item -ItemType Directory -Path $ResolvedControlData | Out-Null
-        $ControlDataCreated = $true
-        @{ data_dir = $UpgradeData; api_port = $ApiPort } | ConvertTo-Json |
-            Set-Content -LiteralPath (Join-Path $ResolvedControlData "config.json") -Encoding UTF8
+        New-Item -ItemType Directory -Path $UpgradeData -Force | Out-Null
+        @{ api_port = $ApiPort } | ConvertTo-Json |
+            Set-Content -LiteralPath (Join-Path $UpgradeData "config.json") -Encoding UTF8
         Install-SecondMind $PreviousInstaller $false
-        Start-Core "" $PreviousVersion
+        Start-Core $UpgradeData $PreviousVersion
         Invoke-RestMethod -Method Post -Uri "$ApiBaseUrl/api/tasks" `
             -ContentType "application/json" -Body '{"title":"upgrade-preservation-marker"}' | Out-Null
         Invoke-RestMethod -Method Patch -Uri "$ApiBaseUrl/api/settings" `
@@ -202,7 +191,7 @@ try {
         Stop-Core
 
         Install-SecondMind $CurrentInstaller $true
-        Start-Core "" $CurrentVersion
+        Start-Core $UpgradeData $CurrentVersion
         $tasks = Invoke-RestMethod -Uri "$ApiBaseUrl/api/tasks"
         $settings = Invoke-RestMethod -Uri "$ApiBaseUrl/api/settings"
         if (-not ($tasks.title -contains "upgrade-preservation-marker")) {
@@ -216,8 +205,6 @@ try {
         if (-not (Test-Path -LiteralPath $UpgradeDatabase)) {
             throw "Upgrade uninstall removed user data."
         }
-        Remove-Item -LiteralPath $ResolvedControlData -Recurse -Force
-        $ControlDataCreated = $false
     }
 } finally {
     if ($script:CoreProcess) {
@@ -225,7 +212,7 @@ try {
     }
     Remove-Item Env:SECOND_MIND_DATA_DIR -ErrorAction SilentlyContinue
     Remove-Item Env:SECOND_MIND_TEST_CORE -ErrorAction SilentlyContinue
-    if ($ControlDataCreated -and $ControlData -and (Test-Path -LiteralPath $ControlData)) {
-        Remove-Item -LiteralPath $ControlData -Recurse -Force
+    if (Test-Path -LiteralPath $ResolvedTestRoot) {
+        Remove-Item -LiteralPath $ResolvedTestRoot -Recurse -Force
     }
 }

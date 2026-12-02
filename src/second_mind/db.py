@@ -246,6 +246,14 @@ MIGRATIONS: list[tuple[int, str]] = [
             ON agent_runs(started_at DESC);
         """,
     ),
+    (
+        3,
+        """
+        ALTER TABLE tasks ADD COLUMN due_date TEXT;
+        CREATE INDEX IF NOT EXISTS idx_tasks_status_due_date
+            ON tasks(status, due_date, due_at);
+        """,
+    ),
 ]
 
 

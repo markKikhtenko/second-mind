@@ -4,9 +4,9 @@ Second Mind is a local-first personal AI assistant for Windows. It combines an i
 
 [Русская документация](README.md) · [Architecture](docs/architecture.md) · [Storage](docs/storage.md) · [Roadmap](ROADMAP.md) · [Security](SECURITY.md)
 
-## Version 0.4.0
+## Version 0.4.1
 
-Version 0.4.0 adds a persistent Agent Engine, six configurable profiles, standard Agent Skills, backend tool policies, an Agent Playground and factual execution monitoring on top of one shared local LM Studio Runtime.
+Version 0.4.1 stabilizes LM Studio/Bionic settings, human task lookup, date-only deadlines, topic changes, tool-loop result validation, long chat messages, compact traces and isolated installer tests.
 
 | Dark | Light |
 | --- | --- |
@@ -19,21 +19,22 @@ Version 0.4.0 adds a persistent Agent Engine, six configurable profiles, standar
 
 - Grouped, collapsible navigation and a compact live Core indicator.
 - Non-blocking Dashboard with real Core, LM Studio, model, Telegram, Whisper, MCP, CPU, RAM, GPU, VRAM, queue, request and error data.
-- Assistant history, Markdown and code rendering, copy actions, attachments, processing stages and transparent tool calls.
+- Assistant history, dynamically sized Markdown/code messages, full-copy actions, attachments, compact expandable traces, live stages and request cancellation.
 - Sequential orchestrator with deterministic routing, bounded context, relevant Skills, retries, timeouts, action limits and cancellation.
 - Personal, Memory, Task, Calendar, Document and Technical agents with persistent GUI configuration and import/export.
 - Nineteen versioned standard `SKILL.md` files, progressive disclosure and user overrides stored outside program files.
 - Backend-enforced `auto`, `confirm` and `deny` policies, strict schemas, Dry Run, approvals and tool-call history shared by Desktop, Telegram and MCP.
 - Agent Playground and run monitoring without exposing hidden model reasoning.
 - Search, filtering, sorting, record views and CRUD for tasks, memory, projects, documents, inbox and reminders.
-- Real LM Studio model discovery, Telegram connection test and Whisper lifecycle controls.
+- LM Studio model discovery and connection testing against the unsaved address field, real model IDs/status, and separate LLM/embedding handling.
+- `search_tasks` resolves human titles before updates; date-only task deadlines never invent a time.
 - SQLite Backup API support that is safe with WAL, scheduled backups, retention, integrity checks, export, restore, optimization, cleanup and staged storage relocation.
 - Windows Credential Manager secrets; plain-text backup and export files never include tokens.
 - Ed25519/SHA-256 verified updates with application/database backup, health validation and rollback.
 
 ## Windows installation
 
-Download `Second-Mind-Setup-0.4.0.exe` from [GitHub Releases](https://github.com/markKikhtenko/second-mind/releases). Python is not required. Setup bundles Core, Desktop, MCP, the Skill library, the detached updater and runtime dependencies, and creates correctly branded Start menu and optional desktop shortcuts.
+Download `Second-Mind-Setup-0.4.1.exe` from [GitHub Releases](https://github.com/markKikhtenko/second-mind/releases). Python is not required. Setup bundles Core, Desktop, MCP, the Skill library, the detached updater and runtime dependencies, and creates correctly branded Start menu and optional desktop shortcuts.
 
 Program files are installed per user. Data remains under `%LOCALAPPDATA%\Second Mind\Second Mind`, so normal reinstall and uninstall preserve the database, attachments and settings.
 

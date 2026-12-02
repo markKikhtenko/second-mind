@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sqlite3
 import uuid
 from datetime import UTC, datetime
+from difflib import SequenceMatcher
 from typing import Any
 
 from .db import Database
@@ -49,15 +51,16 @@ class TaskRepository:
         task_id, now = new_id(), utcnow()
         await self.db.execute(
             """INSERT INTO tasks
-            (id,title,description,status,priority,project_id,due_at,source,created_at,updated_at)
-            VALUES (?,?,?,'open',?,?,?,?,?,?)""",
+            (id,title,description,status,priority,project_id,due_at,due_date,source,created_at,updated_at)
+            VALUES (?,?,?,'open',?,?,?,?,?,?,?)""",
             (
                 task_id,
                 value.title.strip(),
                 value.description,
                 value.priority,
                 value.project_id,
-                value.due_at.isoformat() if value.due_at else None,
+                value.due_at.astimezone(UTC).isoformat() if value.due_at else None,
+                value.due_date.isoformat() if value.due_date else None,
                 value.source,
                 now,
                 now,
@@ -71,20 +74,93 @@ class TaskRepository:
     async def list(self, status: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
         if status:
             return await self.db.fetch_all(
-                "SELECT * FROM tasks WHERE status=? ORDER BY priority DESC, due_at, created_at DESC LIMIT ?",
+                "SELECT * FROM tasks WHERE status=? "
+                "ORDER BY priority DESC, COALESCE(due_date,due_at), created_at DESC LIMIT ?",
                 (status, limit),
             )
         return await self.db.fetch_all(
-            "SELECT * FROM tasks ORDER BY status='completed', priority DESC, due_at, created_at DESC LIMIT ?",
+            "SELECT * FROM tasks ORDER BY status='completed', priority DESC, "
+            "COALESCE(due_date,due_at), created_at DESC LIMIT ?",
             (limit,),
         )
 
+    @staticmethod
+    def _search_tokens(value: str) -> list[str]:
+        return re.findall(r"[\w-]+", value.casefold(), flags=re.UNICODE)
+
+    @classmethod
+    def _search_score(cls, query: str, task: dict[str, Any]) -> float:
+        needle = " ".join(cls._search_tokens(query))
+        haystack = " ".join(
+            cls._search_tokens(f"{task.get('title', '')} {task.get('description', '')}")
+        )
+        if not needle or not haystack:
+            return 0
+        if needle in haystack:
+            return 10 + len(needle) / max(1, len(haystack))
+        query_tokens = needle.split()
+        task_tokens = haystack.split()
+        matches = 0.0
+        for token in query_tokens:
+            similarity = max(
+                (
+                    SequenceMatcher(None, token, candidate).ratio()
+                    for candidate in task_tokens
+                ),
+                default=0.0,
+            )
+            if similarity >= 0.72:
+                matches += similarity
+        coverage = matches / len(query_tokens)
+        phrase_similarity = SequenceMatcher(None, needle, haystack).ratio()
+        return coverage * 5 + phrase_similarity if coverage >= 0.5 else 0
+
+    async def search(
+        self,
+        query: str,
+        status: str | None = None,
+        include_completed: bool = False,
+        limit: int = 20,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if status:
+            clauses.append("status=?")
+            params.append(status)
+        elif not include_completed:
+            clauses.append("status IN ('open','in_progress')")
+        where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        rows = await self.db.fetch_all(
+            f"SELECT * FROM tasks{where} ORDER BY updated_at DESC LIMIT 1000", params
+        )
+        scored = [(self._search_score(query, row), row) for row in rows]
+        return [
+            row
+            for score, row in sorted(
+                (item for item in scored if item[0] > 0),
+                key=lambda item: (item[0], item[1]["updated_at"]),
+                reverse=True,
+            )[:limit]
+        ]
+
     async def update(self, task_id: str, value: TaskUpdate) -> dict[str, Any] | None:
         changes = value.model_dump(exclude_unset=True)
-        allowed = {"title", "description", "status", "priority", "project_id", "due_at"}
+        allowed = {
+            "title",
+            "description",
+            "status",
+            "priority",
+            "project_id",
+            "due_at",
+            "due_date",
+        }
         changes = {key: val for key, val in changes.items() if key in allowed}
         if "due_at" in changes and changes["due_at"] is not None:
-            changes["due_at"] = changes["due_at"].isoformat()
+            changes["due_at"] = changes["due_at"].astimezone(UTC).isoformat()
+            changes["due_date"] = None
+        if "due_date" in changes and changes["due_date"] is not None:
+            changes["due_date"] = changes["due_date"].isoformat()
+            changes["due_at"] = None
         if not changes:
             return await self.get(task_id)
         changes["updated_at"] = utcnow()
@@ -107,6 +183,90 @@ class MemoryRepository:
         normalized = " ".join(content.casefold().split())
         return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
 
+    @staticmethod
+    def meaning_tokens(content: str) -> set[str]:
+        synonyms = {
+            "предпочитаю": "preference",
+            "предпочитает": "preference",
+            "нравится": "preference",
+            "люблю": "preference",
+            "prefer": "preference",
+            "prefers": "preference",
+            "like": "preference",
+            "likes": "preference",
+            "основной": "main",
+            "главный": "main",
+            "называется": "name",
+            "название": "name",
+        }
+        stop_words = {
+            "я",
+            "мне",
+            "мой",
+            "моя",
+            "моё",
+            "мое",
+            "user",
+            "the",
+            "is",
+            "что",
+            "это",
+            "запомни",
+        }
+        suffixes = (
+            "иями",
+            "ями",
+            "ами",
+            "ого",
+            "ему",
+            "ыми",
+            "ими",
+            "ую",
+            "юю",
+            "ая",
+            "яя",
+            "ый",
+            "ий",
+            "ое",
+            "ее",
+            "ах",
+            "ях",
+            "ы",
+            "и",
+            "а",
+            "я",
+            "у",
+            "ю",
+            "е",
+            "о",
+        )
+        result: set[str] = set()
+        for raw in re.findall(r"[\w-]+", content.casefold().replace("ё", "е"), re.UNICODE):
+            if raw in stop_words or len(raw) < 3:
+                continue
+            token = synonyms.get(raw, raw)
+            if token == raw:
+                for suffix in suffixes:
+                    if token.endswith(suffix) and len(token) - len(suffix) >= 3:
+                        token = token[: -len(suffix)]
+                        break
+            result.add(token)
+        return result
+
+    @classmethod
+    def equivalent_content(cls, left: str, right: str) -> bool:
+        normalized_left = " ".join(left.casefold().replace("ё", "е").split())
+        normalized_right = " ".join(right.casefold().replace("ё", "е").split())
+        if SequenceMatcher(None, normalized_left, normalized_right).ratio() >= 0.9:
+            return True
+        left_tokens = cls.meaning_tokens(left)
+        right_tokens = cls.meaning_tokens(right)
+        if len(left_tokens) < 2 or len(right_tokens) < 2:
+            return False
+        overlap = len(left_tokens & right_tokens)
+        dice = 2 * overlap / (len(left_tokens) + len(right_tokens))
+        return overlap >= 2 and dice >= 0.8
+
     async def create(self, value: MemoryCreate) -> dict[str, Any]:
         memory_id, now = new_id(), utcnow()
         digest = self.content_hash(value.content)
@@ -117,6 +277,21 @@ class MemoryRepository:
             ).fetchone()
             if existing:
                 return str(existing[0])
+            candidates = connection.execute(
+                "SELECT id,content FROM memories WHERE kind=? "
+                "ORDER BY updated_at DESC LIMIT 1000",
+                (value.kind,),
+            ).fetchall()
+            equivalent = next(
+                (
+                    row
+                    for row in candidates
+                    if self.equivalent_content(value.content, str(row[1]))
+                ),
+                None,
+            )
+            if equivalent:
+                return str(equivalent[0])
             connection.execute(
                 """INSERT INTO memories
                 (id,kind,content,content_hash,source,source_ref,metadata_json,created_at,updated_at)

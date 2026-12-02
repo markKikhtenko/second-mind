@@ -15,6 +15,11 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--api-url", default="http://127.0.0.1:8765")
     parser.add_argument("--output", type=Path, default=Path("docs/screenshots"))
+    parser.add_argument(
+        "--pages",
+        default="",
+        help="Optional comma-separated page ids; captures all standard pages by default.",
+    )
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
 
@@ -40,6 +45,9 @@ def main() -> None:
         ("light", "playground"),
         ("light", "storage"),
     ]
+    if args.pages:
+        requested = {value.strip() for value in args.pages.split(",") if value.strip()}
+        captures = [item for item in captures if item[1] in requested]
 
     def capture(index: int = 0) -> None:
         if index >= len(captures):
@@ -52,6 +60,37 @@ def main() -> None:
         theme.mode = mode
         theme.apply()
         window.open_page(page)
+
+        if page == "assistant":
+            chat = window.pages["assistant"]
+            chat.new_conversation()
+            chat.add_message(
+                "user",
+                "Перенеси задачу по проверке домашней сети на понедельник, время пока не назначай.",
+            )
+            chat.add_message(
+                "assistant",
+                "Задача **«Проверить домашнюю сеть»** перенесена на понедельник без точного времени.",
+            )
+            chat.add_execution_summary(
+                {
+                    "agent_id": "task",
+                    "skills": ["task-management", "deadline-parsing", "result-validation"],
+                    "duration_ms": 7900,
+                    "llm_calls": 2,
+                    "prompt_tokens": 1180,
+                    "completion_tokens": 146,
+                    "trace": [
+                        {"at_ms": 0, "message": "Определение намерения и профиля агента"},
+                        {"at_ms": 430, "message": "Формирование ограниченного контекста"},
+                        {"at_ms": 7850, "message": "Итоговый ответ сформирован"},
+                    ],
+                    "tool_events": [
+                        {"name": "search_tasks", "arguments": {"query": "проверка домашней сети"}, "result": {"ok": True, "count": 1}},
+                        {"name": "update_task", "arguments": {"task_id": "redacted", "due_date": "2026-12-07"}, "result": {"ok": True}},
+                    ],
+                }
+            )
 
         def save() -> None:
             destination = args.output / f"{page}-{mode}.png"

@@ -3,12 +3,14 @@ from __future__ import annotations
 import base64
 import ctypes
 import json
+import math
 import mimetypes
 import os
 import shutil
 import subprocess
 import sys
 import time
+import uuid
 from collections.abc import Callable
 from contextlib import suppress
 from datetime import datetime
@@ -17,6 +19,7 @@ from typing import Any
 
 import httpx
 from PySide6.QtCore import (
+    QDate,
     QDateTime,
     QObject,
     QRunnable,
@@ -29,7 +32,15 @@ from PySide6.QtCore import (
     Signal,
     Slot,
 )
-from PySide6.QtGui import QAction, QDesktopServices, QFont, QGuiApplication, QIcon, QKeyEvent
+from PySide6.QtGui import (
+    QAction,
+    QDesktopServices,
+    QFont,
+    QGuiApplication,
+    QIcon,
+    QKeyEvent,
+    QTextOption,
+)
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -115,6 +126,18 @@ def local_datetime(value: Any) -> str:
         )
     except (TypeError, ValueError):
         return str(value)
+
+
+def local_due(value: Any) -> str:
+    if not value:
+        return "—"
+    text = str(value)
+    if len(text) == 10:
+        try:
+            return datetime.fromisoformat(text).strftime("%d.%m.%Y")
+        except ValueError:
+            pass
+    return local_datetime(value)
 
 
 STATUS_LABELS = {
@@ -561,6 +584,36 @@ class DashboardPage(BasePage):
         )
 
 
+class AutoHeightTextBrowser(QTextBrowser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.document().documentLayout().documentSizeChanged.connect(
+            lambda _size: self.update_height()
+        )
+        self.document().contentsChanged.connect(self.update_height)
+
+    def resizeEvent(self, event: Any) -> None:
+        super().resizeEvent(event)
+        QTimer.singleShot(0, self.update_height)
+
+    def update_height(self) -> None:
+        width = max(80, self.viewport().width())
+        if abs(self.document().textWidth() - width) > 1:
+            self.document().setTextWidth(width)
+        document_height = self.document().documentLayout().documentSize().height()
+        margins = self.contentsMargins()
+        wanted = max(
+            34,
+            math.ceil(document_height)
+            + margins.top()
+            + margins.bottom()
+            + self.frameWidth() * 2
+            + 18,
+        )
+        if self.height() != wanted:
+            self.setFixedHeight(wanted)
+
+
 class MessageBubble(QFrame):
     def __init__(self, role: str, text: str, theme: ThemeManager) -> None:
         super().__init__()
@@ -586,20 +639,21 @@ class MessageBubble(QFrame):
         top.addWidget(author)
         top.addStretch()
         top.addWidget(copy)
-        browser = QTextBrowser()
+        browser = AutoHeightTextBrowser()
         browser.setOpenExternalLinks(False)
-        browser.setMarkdown(text)
+        option = browser.document().defaultTextOption()
+        option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        browser.document().setDefaultTextOption(option)
         browser.document().setDefaultStyleSheet(
             f"body{{color:{palette.text};font-family:'Segoe UI';font-size:13px;}}"
             f"pre{{background:{palette.code};border-radius:8px;padding:10px;white-space:pre-wrap;}}"
-            "code{font-family:'Cascadia Code','Consolas';}"
+            "code{font-family:'Cascadia Code','Consolas';} p{white-space:pre-wrap;}"
         )
         browser.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         browser.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         browser.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        browser.document().documentLayout().documentSizeChanged.connect(
-            lambda size: browser.setFixedHeight(max(34, int(size.height()) + 8))
-        )
+        browser.setMarkdown(text)
+        QTimer.singleShot(0, browser.update_height)
         body.addLayout(top)
         body.addWidget(browser)
 
@@ -636,6 +690,9 @@ class ChatPage(BasePage):
         title.setObjectName("sectionTitle")
         self.conversations = QListWidget()
         self.conversations.setFrameShape(QFrame.Shape.NoFrame)
+        self.conversations.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
         self.conversations.currentItemChanged.connect(self.load_conversation)
         history.body.addWidget(title)
         history.body.addWidget(self.conversations, 1)
@@ -675,11 +732,16 @@ class ChatPage(BasePage):
         attach.clicked.connect(self.attach_files)
         self.stage = QLabel("Готов к запросу")
         self.stage.setProperty("role", "muted")
+        self.cancel_request = QPushButton("Отменить")
+        self.cancel_request.setProperty("kind", "ghost")
+        self.cancel_request.setEnabled(False)
+        self.cancel_request.clicked.connect(self.cancel_active_request)
         self.send = QPushButton("Отправить")
         self.send.setIcon(svg_icon("send", "#ffffff"))
         self.send.clicked.connect(self.submit)
         actions.addWidget(attach)
         actions.addWidget(self.stage)
+        actions.addWidget(self.cancel_request)
         actions.addStretch()
         actions.addWidget(self.send)
         composer_layout.addWidget(self.attachments)
@@ -691,6 +753,13 @@ class ChatPage(BasePage):
         self.conversation_id: str | None = None
         self.files: list[Path] = []
         self.welcome: QWidget | None = None
+        self.active_run_id: str | None = None
+        self.request_started = 0.0
+        self.status_polling = False
+        self.cancel_requested = False
+        self.progress_timer = QTimer(self)
+        self.progress_timer.setInterval(800)
+        self.progress_timer.timeout.connect(self.poll_request_status)
         self._show_welcome()
 
     def _clear(self) -> None:
@@ -762,43 +831,96 @@ class ChatPage(BasePage):
             ),
         )
 
-    def add_tools(self, events: list[dict[str, Any]]) -> None:
-        if not events:
-            return
-        card = QFrame()
-        card.setObjectName("subtleCard")
-        layout = QVBoxLayout(card)
-        title = QLabel(f"Вызовы инструментов · {len(events)}")
-        title.setStyleSheet("font-weight:650;")
-        layout.addWidget(title)
-        for event in events:
-            ok = bool(event.get("result", {}).get("ok", True))
-            line = QLabel(
-                f"{'Выполнено' if ok else 'Ошибка'} · {event.get('name', 'инструмент')}"
-            )
-            line.setProperty("role", "muted")
-            layout.addWidget(line)
-        self.messages.insertWidget(self.messages.count() - 1, card)
+    @classmethod
+    def redact_trace_value(cls, value: Any) -> Any:
+        if isinstance(value, dict):
+            return {
+                key: (
+                    "***"
+                    if any(
+                        marker in str(key).casefold()
+                        for marker in ("token", "secret", "password", "api_key")
+                    )
+                    else cls.redact_trace_value(item)
+                )
+                for key, item in value.items()
+            }
+        if isinstance(value, list):
+            return [cls.redact_trace_value(item) for item in value]
+        return value
 
-    def add_trace(self, result: dict[str, Any]) -> None:
+    def add_execution_summary(self, result: dict[str, Any]) -> None:
         trace = result.get("trace") or []
-        if not trace:
+        events = result.get("tool_events") or []
+        if not trace and not events:
             return
         card = QFrame()
         card.setObjectName("subtleCard")
         layout = QVBoxLayout(card)
-        title = QLabel(
-            f"Выполненные этапы · {result.get('agent_id', 'agent')} · "
-            f"{', '.join(result.get('skills') or []) or 'без Skills'}"
+        elapsed_ms = int(result.get("duration_ms") or 0) or max(
+            (int(item.get("at_ms", 0)) for item in trace), default=0
         )
-        title.setStyleSheet("font-weight:650;")
-        title.setWordWrap(True)
-        layout.addWidget(title)
+        failed = [
+            event for event in events if not event.get("result", {}).get("ok", True)
+        ]
+        toggle = QToolButton()
+        toggle.setProperty("kind", "ghost")
+        toggle.setCheckable(True)
+        toggle.setArrowType(Qt.ArrowType.RightArrow)
+        toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        toggle.setText(
+            f"Выполнение · {result.get('agent_id', 'agent')} · "
+            f"{elapsed_ms / 1000:.1f} с · LLM: {result.get('llm_calls', 0)} · "
+            f"действий: {len(events)}"
+        )
+        layout.addWidget(toggle)
+        if failed:
+            warning = QLabel(f"⚠ Ошибок инструментов: {len(failed)}")
+            warning.setStyleSheet(
+                f"color:{self.theme.palette.danger};font-weight:650;"
+            )
+            layout.addWidget(warning)
+        details = QWidget()
+        details_layout = QVBoxLayout(details)
+        details_layout.setContentsMargins(8, 2, 8, 6)
+        details_layout.setSpacing(6)
+        skills = QLabel(
+            f"Skills: {', '.join(result.get('skills') or []) or 'не использованы'}\n"
+            f"Токены: вход — {result.get('prompt_tokens') or '—'}, "
+            f"выход — {result.get('completion_tokens') or '—'}"
+        )
+        skills.setProperty("role", "muted")
+        skills.setWordWrap(True)
+        details_layout.addWidget(skills)
         for item in trace:
             line = QLabel(f"{item.get('at_ms', 0)} мс · {item.get('message', item.get('stage', 'этап'))}")
             line.setProperty("role", "muted")
             line.setWordWrap(True)
-            layout.addWidget(line)
+            details_layout.addWidget(line)
+        for event in events:
+            ok = bool(event.get("result", {}).get("ok", True))
+            payload = {
+                "arguments": self.redact_trace_value(event.get("arguments") or {}),
+                "result": self.redact_trace_value(event.get("result") or {}),
+            }
+            raw = json.dumps(payload, ensure_ascii=False, indent=2, default=str)
+            line = QLabel(
+                f"{'Выполнено' if ok else 'Ошибка'} · "
+                f"{event.get('name', 'инструмент')}\n{raw[:6000]}"
+            )
+            line.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            line.setWordWrap(True)
+            details_layout.addWidget(line)
+        details.hide()
+        toggle.toggled.connect(
+            lambda checked: (
+                details.setVisible(checked),
+                toggle.setArrowType(
+                    Qt.ArrowType.DownArrow if checked else Qt.ArrowType.RightArrow
+                ),
+            )
+        )
+        layout.addWidget(details)
         self.messages.insertWidget(self.messages.count() - 1, card)
 
     def refresh(self) -> None:
@@ -809,10 +931,13 @@ class ChatPage(BasePage):
         self.conversations.blockSignals(True)
         self.conversations.clear()
         for row in rows:
-            item = QListWidgetItem(str(row.get("title") or "Новый диалог").strip()[:48])
+            full_title = str(row.get("title") or "Новый диалог").strip()
+            display_title = full_title if len(full_title) <= 48 else full_title[:47] + "…"
+            item = QListWidgetItem(display_title)
             item.setData(Qt.ItemDataRole.UserRole, row["id"])
             item.setToolTip(
-                f"{row.get('message_count', 0)} сообщений • {local_datetime(row.get('updated_at'))}"
+                f"{full_title}\n{row.get('message_count', 0)} сообщений • "
+                f"{local_datetime(row.get('updated_at'))}"
             )
             self.conversations.addItem(item)
             if row["id"] == selected:
@@ -890,8 +1015,14 @@ class ChatPage(BasePage):
         self.files.clear()
         self.attachments.hide()
         self.send.setEnabled(False)
+        self.cancel_request.setEnabled(False)
         self.stage.setText("Подготовка контекста и обращение к модели…")
-        conversation_id = self.conversation_id
+        conversation_id = self.conversation_id or str(uuid.uuid4())
+        self.conversation_id = conversation_id
+        self.active_run_id = None
+        self.request_started = time.monotonic()
+        self.cancel_requested = False
+        self.progress_timer.start()
 
         def operation() -> dict[str, Any]:
             images: list[str] = []
@@ -924,18 +1055,88 @@ class ChatPage(BasePage):
         self.work(operation, self.received, self.failed)
 
     def received(self, result: dict[str, Any]) -> None:
+        self.progress_timer.stop()
         self.conversation_id = result["conversation_id"]
         self.add_message("assistant", result["text"])
-        self.add_trace(result)
-        self.add_tools(result.get("tool_events", []))
+        self.add_execution_summary(result)
         self.stage.setText("Готово")
+        self.active_run_id = None
+        self.cancel_request.setEnabled(False)
         self.send.setEnabled(True)
         self.refresh()
 
     def failed(self, message: str) -> None:
-        self.add_message("assistant", f"**Ошибка выполнения**\n\n{message}")
-        self.stage.setText("Запрос завершился с ошибкой")
+        self.progress_timer.stop()
+        if self.cancel_requested:
+            self.add_message("assistant", "Запрос отменён.")
+            self.stage.setText("Запрос отменён")
+        else:
+            self.add_message("assistant", f"**Ошибка выполнения**\n\n{message}")
+            self.stage.setText("Запрос завершился с ошибкой")
+        self.active_run_id = None
+        self.cancel_request.setEnabled(False)
         self.send.setEnabled(True)
+
+    def poll_request_status(self) -> None:
+        if self.status_polling or not self.progress_timer.isActive():
+            return
+        self.status_polling = True
+        self.work(
+            lambda: self.client.request("GET", "/orchestrator/status", timeout=10),
+            self.render_request_status,
+            self.request_status_failed,
+        )
+
+    def render_request_status(self, status: dict[str, Any]) -> None:
+        self.status_polling = False
+        if not self.progress_timer.isActive():
+            return
+        current = next(
+            (
+                run
+                for run in status.get("current_runs", [])
+                if run.get("conversation_id") == self.conversation_id
+            ),
+            None,
+        )
+        elapsed = max(0, int(time.monotonic() - self.request_started))
+        if current:
+            self.active_run_id = str(current["id"])
+            self.cancel_request.setEnabled(True)
+            stage = str(current.get("stage") or "running")
+            labels = {
+                "classifying": "Определение намерения",
+                "context": "Подготовка контекста",
+                "queued": "Ожидание очереди LLM",
+                "inference": "Генерация ответа",
+                "tools": "Выполнение действий",
+            }
+            self.stage.setText(f"{labels.get(stage, stage)} · {elapsed} с")
+        elif status.get("queue_depth"):
+            self.stage.setText(f"Ожидание очереди LLM · {elapsed} с")
+        else:
+            self.stage.setText(f"Запрос выполняется · {elapsed} с")
+
+    def request_status_failed(self, _message: str) -> None:
+        self.status_polling = False
+
+    def cancel_active_request(self) -> None:
+        if not self.active_run_id:
+            return
+        run_id = self.active_run_id
+        self.cancel_requested = True
+        self.cancel_request.setEnabled(False)
+        self.stage.setText("Отмена запроса…")
+
+        def cancellation_failed(message: str) -> None:
+            self.cancel_requested = False
+            self.stage.setText(f"Не удалось отменить: {message}")
+
+        self.work(
+            lambda: self.client.request("POST", f"/agent-runs/{run_id}/cancel"),
+            lambda _result: self.stage.setText("Запрос отменяется…"),
+            cancellation_failed,
+        )
 
 
 class EmptyState(QFrame):
@@ -1172,20 +1373,27 @@ class TaskDialog(QDialog):
         self.no_due = QCheckBox("Без срока")
         self.due = QDateTimeEdit(QDateTime.currentDateTime().addDays(1))
         self.due.setCalendarPopup(True)
-        self.due.setDisplayFormat("dd.MM.yyyy HH:mm")
+        self.has_time = QCheckBox("Указать точное время")
         if (row or {}).get("due_at"):
             parsed = QDateTime.fromString(str(row["due_at"]), Qt.DateFormat.ISODate)
             if parsed.isValid():
                 self.due.setDateTime(parsed.toLocalTime())
+                self.has_time.setChecked(True)
+        elif (row or {}).get("due_date"):
+            parsed_date = QDate.fromString(str(row["due_date"]), Qt.DateFormat.ISODate)
+            if parsed_date.isValid():
+                self.due.setDate(parsed_date)
         else:
             self.no_due.setChecked(True)
-            self.due.setEnabled(False)
-        self.no_due.toggled.connect(lambda checked: self.due.setEnabled(not checked))
+        self.no_due.toggled.connect(self.update_due_state)
+        self.has_time.toggled.connect(self.update_due_state)
+        self.update_due_state()
         form.addRow("Название", self.title)
         form.addRow("Описание", self.description)
         form.addRow("Приоритет", self.priority)
         form.addRow("Статус", self.status)
-        form.addRow("Срок", self.due)
+        form.addRow("Дата", self.due)
+        form.addRow("", self.has_time)
         form.addRow("", self.no_due)
         layout.addLayout(form)
         buttons = QDialogButtonBox(
@@ -1195,14 +1403,29 @@ class TaskDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
 
+    def update_due_state(self) -> None:
+        enabled = not self.no_due.isChecked()
+        self.due.setEnabled(enabled)
+        self.has_time.setEnabled(enabled)
+        self.due.setDisplayFormat(
+            "dd.MM.yyyy HH:mm" if self.has_time.isChecked() else "dd.MM.yyyy"
+        )
+
     def payload(self, creating: bool) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "title": self.title.text().strip(),
             "description": self.description.toPlainText().strip(),
             "priority": self.priority.currentData(),
-            "due_at": None
-            if self.no_due.isChecked()
-            else self.due.dateTime().toUTC().toString(Qt.DateFormat.ISODate),
+            "due_at": (
+                self.due.dateTime().toUTC().toString(Qt.DateFormat.ISODate)
+                if not self.no_due.isChecked() and self.has_time.isChecked()
+                else None
+            ),
+            "due_date": (
+                self.due.date().toString(Qt.DateFormat.ISODate)
+                if not self.no_due.isChecked() and not self.has_time.isChecked()
+                else None
+            ),
         }
         if not creating:
             payload["status"] = self.status.currentData()
@@ -1220,7 +1443,7 @@ class TasksPage(RecordsPage):
             [
                 ("title", "Задача", None),
                 ("status", "Статус", human_status),
-                ("due_at", "Срок", local_datetime),
+                ("due_display", "Срок", local_due),
                 (
                     "priority",
                     "Приоритет",
@@ -1238,6 +1461,11 @@ class TasksPage(RecordsPage):
             "Задач пока нет",
             "Создайте первую задачу — она будет доступна ассистенту.",
         )
+
+    def render(self, rows: list[dict[str, Any]]) -> None:
+        for row in rows:
+            row["due_display"] = row.get("due_at") or row.get("due_date")
+        super().render(rows)
 
     def create_record(self) -> None:
         dialog = TaskDialog(self)
@@ -2596,7 +2824,7 @@ class SettingsPage(BasePage):
         form.addRow("Автозапуск", self.autostart)
         card.body.addLayout(form)
         card.body.addWidget(
-            self.button("Сохранить", "settings", self.save, kind="secondary"),
+            self.button("Сохранить", "settings", self.save_general, kind="secondary"),
             alignment=Qt.AlignmentFlag.AlignLeft,
         )
         core = Card()
@@ -2654,7 +2882,15 @@ class SettingsPage(BasePage):
             self.button("Получить модели", "refresh", self.load_models, kind="secondary")
         )
         controls.addWidget(
-            self.button("Сохранить", "settings", self.save, kind="secondary")
+            self.button(
+                "Проверить подключение",
+                "shield",
+                self.test_llm_connection,
+                kind="secondary",
+            )
+        )
+        controls.addWidget(
+            self.button("Сохранить", "settings", self.save_ai, kind="secondary")
         )
         controls.addStretch()
         self.model_status = QLabel("")
@@ -2680,7 +2916,7 @@ class SettingsPage(BasePage):
         card.body.addLayout(form)
         controls = QHBoxLayout()
         controls.addWidget(
-            self.button("Сохранить", "settings", self.save, kind="secondary")
+            self.button("Сохранить", "settings", self.save_telegram, kind="secondary")
         )
         controls.addWidget(
             self.button(
@@ -2788,7 +3024,7 @@ class SettingsPage(BasePage):
         )
         self.autostart.setChecked(bool(value.get("autostart_enabled")))
         self.llm_url.setText(value.get("llm_base_url", ""))
-        self.models.setCurrentText(value.get("llm_model") or "")
+        self.set_selected_model(value.get("llm_model"))
         self.allowed_ids.setText(
             ", ".join(str(item) for item in value.get("telegram_allowed_user_ids", []))
         )
@@ -2803,7 +3039,56 @@ class SettingsPage(BasePage):
             max(0, self.language.findData(value.get("whisper_language") or ""))
         )
 
-    def save(self) -> None:
+    def selected_model_id(self) -> str | None:
+        text = self.models.currentText().strip()
+        index = self.models.currentIndex()
+        if index >= 0 and text == self.models.itemText(index).strip():
+            data = self.models.itemData(index)
+            return str(data).strip() if data is not None else None
+        return text or None
+
+    def set_selected_model(self, model_id: Any) -> None:
+        value = str(model_id or "").strip()
+        index = self.models.findData(value)
+        if value and index < 0:
+            self.models.addItem(f"{value} · недоступна", value)
+            index = self.models.count() - 1
+        self.models.setCurrentIndex(index if index >= 0 else 0)
+        if not value and self.models.isEditable():
+            self.models.setEditText("")
+
+    def save_general(self) -> None:
+        self.theme.set_mode(str(self.theme_mode.currentData()))
+        self.work(
+            lambda: self.client.request(
+                "PATCH",
+                "/settings",
+                json={"autostart_enabled": self.autostart.isChecked()},
+            ),
+            lambda _result: QMessageBox.information(
+                self, "Настройки", "Общие настройки сохранены."
+            ),
+        )
+
+    def save_ai(self) -> None:
+        payload = {
+            "llm_base_url": self.llm_url.text().strip(),
+            "llm_model": self.selected_model_id(),
+        }
+        self.model_status.setText("Сохранение настроек Runtime…")
+        self.work(
+            lambda: self.client.request("PATCH", "/settings", json=payload),
+            lambda result: (
+                self.llm_url.setText(str(result.get("llm_base_url") or "")),
+                self.set_selected_model(result.get("llm_model")),
+                self.model_status.setText(
+                    "Настройки сохранены и уже применяются Core без перезапуска."
+                ),
+            ),
+            lambda message: self.model_status.setText(f"Ошибка сохранения: {message}"),
+        )
+
+    def save_telegram(self) -> None:
         try:
             ids = [
                 int(value.strip())
@@ -2814,25 +3099,18 @@ class SettingsPage(BasePage):
             self.show_error("Telegram User ID должен состоять из цифр.")
             return
         payload: dict[str, Any] = {
-            "llm_base_url": self.llm_url.text().strip(),
-            "llm_model": self.models.currentText().strip() or None,
             "telegram_allowed_user_ids": ids,
             "telegram_enabled": self.telegram_enabled.isChecked(),
-            "whisper_model": self.whisper_model.currentText(),
-            "whisper_device": self.whisper_device.currentText(),
-            "whisper_compute_type": self.compute_type.currentText(),
-            "whisper_language": self.language.currentData() or None,
-            "autostart_enabled": self.autostart.isChecked(),
         }
         if self.telegram_token.text():
             payload["telegram_token"] = self.telegram_token.text()
-        self.theme.set_mode(str(self.theme_mode.currentData()))
         self.work(
             lambda: self.client.request("PATCH", "/settings", json=payload),
-            lambda result: (
+            lambda _result: (
                 self.telegram_token.clear(),
-                self.render(result),
-                QMessageBox.information(self, "Настройки", "Настройки сохранены."),
+                QMessageBox.information(
+                    self, "Настройки", "Настройки Telegram сохранены."
+                ),
             ),
         )
 
@@ -2840,22 +3118,54 @@ class SettingsPage(BasePage):
         self.model_status.setText("Подключение к LM Studio Runtime…")
 
         def render_models(rows: list[dict[str, Any]]) -> None:
-            selected = self.models.currentText()
+            selected = self.selected_model_id()
             self.models.clear()
-            self.models.addItem("")
-            for row in rows:
+            self.models.addItem("Автоматический выбор", None)
+            language_models = [
+                row for row in rows if row.get("type", "llm") in {"llm", "vlm"}
+            ]
+            embeddings = [row for row in rows if row.get("type") == "embedding"]
+            status_labels = {
+                "available": "доступна",
+                "loaded": "загружена",
+                "loading": "загружается",
+                "unavailable": "недоступна",
+            }
+            for row in language_models:
                 key = str(row.get("key") or row.get("id") or row.get("display_name"))
-                self.models.addItem(str(row.get("display_name") or key), key)
-            index = self.models.findData(selected)
-            self.models.setCurrentIndex(index if index >= 0 else 0)
+                status = status_labels.get(str(row.get("status")), "доступна")
+                self.models.addItem(
+                    f"{row.get('display_name') or key} · {status}", key
+                )
+            self.set_selected_model(selected)
+            loaded = sum(row.get("status") == "loaded" for row in language_models)
             self.model_status.setText(
-                f"Runtime доступен. Найдено моделей: {len(rows)}"
+                f"Runtime доступен: LLM — {len(language_models)} "
+                f"(загружено {loaded}), embedding — {len(embeddings)}."
             )
 
+        address = self.llm_url.text().strip()
         self.work(
-            lambda: self.client.request("GET", "/models", timeout=30),
+            lambda: self.client.request(
+                "GET", "/models", params={"base_url": address}, timeout=30
+            ),
             render_models,
             lambda message: self.model_status.setText(f"Runtime недоступен: {message}"),
+        )
+
+    def test_llm_connection(self) -> None:
+        address = self.llm_url.text().strip()
+        self.model_status.setText("Проверка подключения к Runtime…")
+        self.work(
+            lambda: self.client.request(
+                "GET", "/llm/connection", params={"base_url": address}, timeout=30
+            ),
+            lambda result: self.model_status.setText(
+                f"Подключение установлено: LLM — {result.get('language_models', 0)}, "
+                f"загружено — {result.get('loaded_language_models', 0)}, "
+                f"embedding — {result.get('embedding_models', 0)}."
+            ),
+            lambda message: self.model_status.setText(f"Ошибка подключения: {message}"),
         )
 
     def test_telegram(self) -> None:

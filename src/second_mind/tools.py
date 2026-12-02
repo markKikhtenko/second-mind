@@ -5,7 +5,7 @@ import inspect
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, ValidationError
@@ -25,7 +25,14 @@ class CreateTaskArgs(BaseModel):
     description: str = Field(default="", max_length=10_000)
     priority: int = Field(default=0, ge=0, le=4)
     project_id: str | None = None
-    due_at: datetime | None = None
+    due_at: datetime | None = Field(
+        default=None,
+        description="Exact deadline with the user's timezone offset; omit when no time was stated",
+    )
+    due_date: date | None = Field(
+        default=None,
+        description="Local calendar deadline when the user gave a date but no exact time",
+    )
 
 
 class UpdateTaskArgs(BaseModel):
@@ -34,12 +41,26 @@ class UpdateTaskArgs(BaseModel):
     description: str | None = None
     status: Literal["open", "in_progress", "completed", "cancelled"] | None = None
     priority: int | None = Field(default=None, ge=0, le=4)
-    due_at: datetime | None = None
+    due_at: datetime | None = Field(
+        default=None,
+        description="Exact deadline with timezone offset; omit when the requested deadline has no time",
+    )
+    due_date: date | None = Field(
+        default=None,
+        description="Local calendar deadline without a time; setting it removes an existing exact time",
+    )
 
 
 class GetTasksArgs(BaseModel):
     status: Literal["open", "in_progress", "completed", "cancelled"] | None = None
     limit: int = Field(default=20, ge=1, le=100)
+
+
+class SearchTasksArgs(BaseModel):
+    query: str = Field(min_length=1, max_length=1_000)
+    status: Literal["open", "in_progress", "completed", "cancelled"] | None = None
+    include_completed: bool = False
+    limit: int = Field(default=10, ge=1, le=50)
 
 
 class CompleteTaskArgs(BaseModel):
@@ -156,6 +177,13 @@ class SystemTools:
         self._add("create_task", "Create an actionable task", CreateTaskArgs, self._create_task, "write")
         self._add("update_task", "Update fields of an existing task", UpdateTaskArgs, self._update_task, "write")
         self._add("get_tasks", "List tasks, optionally filtered by status", GetTasksArgs, self._get_tasks)
+        self._add(
+            "search_tasks",
+            "Find existing tasks by words from their title or description. Use this before "
+            "updating or completing a task when the user did not provide an internal ID.",
+            SearchTasksArgs,
+            self._search_tasks,
+        )
         self._add("complete_task", "Mark a task completed", CompleteTaskArgs, self._complete_task, "write")
         self._add("save_memory", "Save a durable user fact or preference", SaveMemoryArgs, self._save_memory, "write")
         self._add("search_memory", "Search durable local memory", SearchMemoryArgs, self._search_memory)
@@ -322,14 +350,22 @@ class SystemTools:
         return {"ok": True, "task": task}
 
     async def _update_task(self, raw: BaseModel, context: ToolContext) -> dict[str, Any]:
-        args = UpdateTaskArgs.model_validate(raw.model_dump())
+        args = raw if isinstance(raw, UpdateTaskArgs) else UpdateTaskArgs.model_validate(raw)
         task_id = args.task_id
-        task = await self.tasks.update(task_id, TaskUpdate(**args.model_dump(exclude={"task_id"})))
+        changes = args.model_dump(exclude={"task_id"}, exclude_unset=True)
+        task = await self.tasks.update(task_id, TaskUpdate(**changes))
         return {"ok": task is not None, "task": task, "error": None if task else "Task not found"}
 
     async def _get_tasks(self, raw: BaseModel, context: ToolContext) -> dict[str, Any]:
         args = GetTasksArgs.model_validate(raw.model_dump())
         return {"ok": True, "tasks": await self.tasks.list(args.status, args.limit)}
+
+    async def _search_tasks(self, raw: BaseModel, context: ToolContext) -> dict[str, Any]:
+        args = SearchTasksArgs.model_validate(raw.model_dump())
+        tasks = await self.tasks.search(
+            args.query, args.status, args.include_completed, args.limit
+        )
+        return {"ok": True, "tasks": tasks, "count": len(tasks)}
 
     async def _complete_task(self, raw: BaseModel, context: ToolContext) -> dict[str, Any]:
         args = CompleteTaskArgs.model_validate(raw.model_dump())
@@ -348,9 +384,10 @@ class SystemTools:
         return {"ok": True, "memories": await self.memories.search(args.query, args.kind, args.limit)}
 
     async def _update_memory(self, raw: BaseModel, context: ToolContext) -> dict[str, Any]:
-        args = UpdateMemoryArgs.model_validate(raw.model_dump())
+        args = raw if isinstance(raw, UpdateMemoryArgs) else UpdateMemoryArgs.model_validate(raw)
         memory = await self.memories.update(
-            args.memory_id, MemoryUpdate(**args.model_dump(exclude={"memory_id"}))
+            args.memory_id,
+            MemoryUpdate(**args.model_dump(exclude={"memory_id"}, exclude_unset=True)),
         )
         return {"ok": memory is not None, "memory": memory, "error": None if memory else "Memory not found"}
 

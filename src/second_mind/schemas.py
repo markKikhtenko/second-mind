@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 TaskStatus = Literal["open", "in_progress", "completed", "cancelled"]
 
@@ -14,7 +14,21 @@ class TaskCreate(BaseModel):
     priority: int = Field(default=0, ge=0, le=4)
     project_id: str | None = None
     due_at: datetime | None = None
+    due_date: date | None = None
     source: str = Field(default="user", max_length=100)
+
+    @field_validator("due_at")
+    @classmethod
+    def require_due_timezone(cls, value: datetime | None) -> datetime | None:
+        if value is not None and (value.tzinfo is None or value.utcoffset() is None):
+            raise ValueError("Exact task time must include a timezone offset; use due_date otherwise")
+        return value
+
+    @model_validator(mode="after")
+    def one_due_kind(self) -> TaskCreate:
+        if self.due_at is not None and self.due_date is not None:
+            raise ValueError("Use either due_at or due_date, not both")
+        return self
 
 
 class TaskUpdate(BaseModel):
@@ -24,6 +38,20 @@ class TaskUpdate(BaseModel):
     priority: int | None = Field(default=None, ge=0, le=4)
     project_id: str | None = None
     due_at: datetime | None = None
+    due_date: date | None = None
+
+    @field_validator("due_at")
+    @classmethod
+    def require_due_timezone(cls, value: datetime | None) -> datetime | None:
+        if value is not None and (value.tzinfo is None or value.utcoffset() is None):
+            raise ValueError("Exact task time must include a timezone offset; use due_date otherwise")
+        return value
+
+    @model_validator(mode="after")
+    def one_due_kind(self) -> TaskUpdate:
+        if self.due_at is not None and self.due_date is not None:
+            raise ValueError("Use either due_at or due_date, not both")
+        return self
 
 
 class Task(TaskCreate):
@@ -121,6 +149,10 @@ class ChatResponse(BaseModel):
     agent_id: str | None = None
     skills: list[str] = Field(default_factory=list)
     trace: list[dict[str, Any]] = Field(default_factory=list)
+    duration_ms: int | None = None
+    llm_calls: int = 0
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
 
 
 class AgentConfigCreate(BaseModel):

@@ -7,6 +7,7 @@ import hashlib
 import inspect
 import json
 import mimetypes
+import re
 import shutil
 import sqlite3
 import tempfile
@@ -165,6 +166,8 @@ class ChatService:
         llm_calls = 0
         prompt_tokens = 0
         completion_tokens = 0
+        completed_mutations: set[str] = set()
+        created_task_ids: set[str] = set()
         current_task = asyncio.current_task()
         if current_task:
             self._running[run_id] = current_task
@@ -232,7 +235,46 @@ class ChatService:
                                 arguments = raw_arguments
                             else:
                                 arguments = {}
-                            tool_result = await self.tools.execute(name, arguments, context)
+                            signature = json.dumps(
+                                {"name": name, "arguments": arguments},
+                                ensure_ascii=False,
+                                sort_keys=True,
+                                default=str,
+                            )
+                            spec = self.tools.specs.get(name)
+                            mutation = bool(spec and spec.permission != "read")
+                            targets_new_task = name in {"update_task", "complete_task"} and str(
+                                arguments.get("task_id") or ""
+                            ) in created_task_ids
+                            if targets_new_task:
+                                tool_result = {
+                                    "ok": False,
+                                    "executed": False,
+                                    "suppressed": True,
+                                    "error": (
+                                        "A task created in this request must not be updated again; "
+                                        "include all requested fields in create_task"
+                                    ),
+                                }
+                            elif mutation and signature in completed_mutations:
+                                tool_result = {
+                                    "ok": False,
+                                    "executed": False,
+                                    "suppressed": True,
+                                    "error": "Duplicate successful tool call was not executed again",
+                                }
+                            else:
+                                tool_result = await self.tools.execute(name, arguments, context)
+                            if (
+                                mutation
+                                and tool_result.get("ok")
+                                and tool_result.get("executed", True)
+                            ):
+                                completed_mutations.add(signature)
+                            if name == "create_task" and tool_result.get("ok"):
+                                task_id = str((tool_result.get("task") or {}).get("id") or "")
+                                if task_id:
+                                    created_task_ids.add(task_id)
                             events.append(ToolEvent(name=name, arguments=arguments, result=tool_result))
                             messages.append(
                                 {
@@ -355,6 +397,7 @@ class ChatService:
         completion_tokens: int,
         status: str = "completed",
     ) -> ChatResponse:
+        answer = self._validated_answer(answer, events)
         await self.conversations.add_message(conversation_id, "assistant", answer, transport)
         duration = int((time.perf_counter() - started) * 1000)
         await self.logs.add(
@@ -384,7 +427,94 @@ class ChatService:
             agent_id=agent_id,
             skills=skills,
             trace=trace.items,
+            duration_ms=duration,
+            llm_calls=llm_calls,
+            prompt_tokens=prompt_tokens or None,
+            completion_tokens=completion_tokens or None,
         )
+
+    @staticmethod
+    def _event_summary(event: ToolEvent) -> str:
+        result = event.result
+        if result.get("dry_run"):
+            return f"{event.name}: аргументы проверены в Dry Run, данные не изменены."
+        values = {
+            "create_task": ("task", "Создана задача"),
+            "update_task": ("task", "Обновлена задача"),
+            "complete_task": ("task", "Завершена задача"),
+            "save_memory": ("memory", "Сохранено в память"),
+            "update_memory": ("memory", "Обновлена запись памяти"),
+            "create_note": ("note", "Создана заметка"),
+            "create_reminder": ("reminder", "Создано напоминание"),
+        }
+        key, label = values.get(event.name, ("", event.name))
+        entity = result.get(key) if key else None
+        if isinstance(entity, dict):
+            value = entity.get("title") or entity.get("content") or entity.get("text")
+            if value:
+                return f"{label}: «{value}»."
+        return f"{label}: выполнено."
+
+    def _validated_answer(self, answer: str, events: list[ToolEvent]) -> str:
+        if not events:
+            return answer
+        successful: list[ToolEvent] = []
+        notices: list[ToolEvent] = []
+        failed: list[ToolEvent] = []
+        for event in events:
+            spec = self.tools.specs.get(event.name)
+            if event.result.get("dry_run"):
+                notices.append(event)
+            elif event.result.get("ok"):
+                if spec and spec.permission != "read":
+                    successful.append(event)
+            else:
+                failed.append(event)
+
+        if failed or notices:
+            lines: list[str] = []
+            if successful:
+                lines.append("Выполнено частично:")
+                lines.extend(f"- {self._event_summary(event)}" for event in successful)
+            if notices:
+                if lines:
+                    lines.append("")
+                lines.append("Проверено без изменения данных:")
+                lines.extend(f"- {self._event_summary(event)}" for event in notices)
+            if failed:
+                if lines:
+                    lines.append("")
+                lines.append("Не выполнено:")
+                for event in failed:
+                    result = event.result
+                    if result.get("requires_confirmation"):
+                        detail = (
+                            "требуется подтверждение"
+                            f" (код {result.get('approval_id')})"
+                        )
+                    else:
+                        detail = str(result.get("error") or "неизвестная ошибка")
+                    lines.append(f"- {event.name}: {detail}.")
+            return "\n".join(lines)
+
+        if not successful:
+            return answer
+        salient: set[str] = set()
+        for event in successful:
+            serialized = json.dumps(event.result, ensure_ascii=False, default=str)
+            salient.update(
+                token
+                for token in re.findall(r"[\w-]+", serialized.casefold(), flags=re.UNICODE)
+                if len(token) >= 5 and not token.isdigit()
+            )
+        answer_tokens = set(
+            re.findall(r"[\w-]+", answer.casefold(), flags=re.UNICODE)
+        )
+        if salient and salient.isdisjoint(answer_tokens):
+            return "Выполнено:\n" + "\n".join(
+                f"- {self._event_summary(event)}" for event in successful
+            )
+        return answer
 
     def cancel(self, run_id: str) -> bool:
         task = self._running.get(run_id)

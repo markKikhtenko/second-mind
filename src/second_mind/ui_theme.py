@@ -203,6 +203,12 @@ QScrollArea {{ border: 0; background: transparent; }}
 QScrollBar:vertical {{ background: transparent; width: 10px; margin: 2px; }}
 QScrollBar::handle:vertical {{ background: {p.border_strong}; min-height: 32px; border-radius: 4px; }}
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
+QScrollBar:horizontal {{ background: transparent; height: 10px; margin: 2px; }}
+QScrollBar::handle:horizontal {{ background: {p.border_strong}; min-width: 32px; border-radius: 4px; }}
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{ width: 0; }}
+QListWidget {{ outline: 0; }}
+QListWidget::item {{ border-radius: 7px; padding: 8px; color: {p.muted}; }}
+QListWidget::item:selected {{ background: {p.accent_soft}; color: {p.text}; font-weight: 650; }}
 QProgressBar {{ background: {p.elevated}; border: 0; border-radius: 4px; height: 8px; color: transparent; }}
 QProgressBar::chunk {{ background: {p.accent}; border-radius: 4px; }}
 QTabWidget::pane {{ border: 1px solid {p.border}; border-radius: 10px; background: {p.surface}; top: -1px; }}

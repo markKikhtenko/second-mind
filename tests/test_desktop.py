@@ -9,10 +9,19 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 pytest.importorskip("PySide6")
 
+from PySide6.QtCore import QCoreApplication, QEvent, QThreadPool  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtWidgets import QApplication, QToolButton, QVBoxLayout, QWidget  # noqa: E402
 
-from second_mind.desktop import MainWindow, ThemeManager  # noqa: E402
+from second_mind.desktop import (  # noqa: E402
+    AutoHeightTextBrowser,
+    ChatPage,
+    MainWindow,
+    MessageBubble,
+    SettingsPage,
+    ThemeManager,
+    local_due,
+)
 
 
 class FakeClient:
@@ -92,6 +101,113 @@ class FakeController:
 
     def restart(self) -> None:
         pass
+
+
+@pytest.fixture(autouse=True)
+def cleanup_qt_objects() -> None:
+    """Drain Qt work and destroy top-level widgets before interpreter teardown."""
+    yield
+    app = QApplication.instance()
+    if app is None:
+        return
+    QThreadPool.globalInstance().waitForDone(5000)
+    app.processEvents()
+    for widget in list(app.topLevelWidgets()):
+        widget.close()
+        widget.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    app.processEvents()
+
+
+def test_date_only_task_does_not_render_midnight() -> None:
+    assert local_due("2030-01-02") == "02.01.2030"
+
+
+def test_long_markdown_message_recalculates_full_height_after_resize() -> None:
+    app = QApplication.instance() or QApplication([])
+    theme = ThemeManager(app)
+    host = QWidget()
+    host.resize(520, 800)
+    layout = QVBoxLayout(host)
+    text = "# Заголовок\n\n" + "Длинная строка сообщения " * 80 + "\n\n```python\nprint('last line')\n```"
+    bubble = MessageBubble("assistant", text, theme)
+    layout.addWidget(bubble)
+    host.show()
+    QTest.qWait(100)
+    browser = bubble.findChild(AutoHeightTextBrowser)
+    assert browser is not None
+    assert "last line" in browser.toPlainText()
+    assert browser.verticalScrollBar().maximum() == 0
+    assert browser.height() >= int(browser.document().size().height())
+
+    host.resize(340, 800)
+    QTest.qWait(100)
+    assert browser.verticalScrollBar().maximum() == 0
+    assert browser.height() >= int(browser.document().size().height())
+    host.close()
+
+
+def test_execution_summary_is_compact_redacted_and_expandable() -> None:
+    app = QApplication.instance() or QApplication([])
+    theme = ThemeManager(app)
+    page = ChatPage(FakeClient(), theme)
+    page.add_execution_summary(
+        {
+            "agent_id": "task",
+            "skills": ["task-management"],
+            "trace": [{"at_ms": 1250, "message": "Выполнение инструментов"}],
+            "tool_events": [
+                {
+                    "name": "update_task",
+                    "arguments": {"task_id": "internal", "api_token": "secret-value"},
+                    "result": {"ok": False, "error": "Task not found"},
+                }
+            ],
+        }
+    )
+    toggle = next(
+        button
+        for button in page.findChildren(QToolButton)
+        if button.text().startswith("Выполнение · task")
+    )
+    assert toggle.isChecked() is False
+    assert "1.2 с" in toggle.text()
+    assert ChatPage.redact_trace_value({"api_token": "secret-value"}) == {
+        "api_token": "***"
+    }
+    toggle.click()
+    assert toggle.isChecked() is True
+
+    page.progress_timer.start()
+    page.request_started = 0
+    page.conversation_id = "conversation"
+    page.render_request_status(
+        {
+            "current_runs": [
+                {"id": "run", "conversation_id": "conversation", "stage": "tools"}
+            ],
+            "queue_depth": 0,
+        }
+    )
+    assert page.active_run_id == "run"
+    assert page.cancel_request.isEnabled()
+    assert "Выполнение действий" in page.stage.text()
+    page.progress_timer.stop()
+    page.close()
+    page.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    app.processEvents()
+
+
+def test_model_combo_returns_runtime_id_not_display_name() -> None:
+    app = QApplication.instance() or QApplication([])
+    theme = ThemeManager(app)
+    page = SettingsPage(FakeClient(), theme, FakeController())  # type: ignore[arg-type]
+    page.models.clear()
+    page.models.addItem("GPT OSS 20B · загружена", "openai/gpt-oss-20b")
+    page.models.setCurrentIndex(0)
+
+    assert page.selected_model_id() == "openai/gpt-oss-20b"
 
 
 def test_all_desktop_pages_construct_and_themes_apply() -> None:

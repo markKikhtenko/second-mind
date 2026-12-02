@@ -4,6 +4,36 @@ All notable changes follow Keep a Changelog. Versions use Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-02
+
+### Added
+
+- `search_tasks` across the repository, Tool Registry, agent profiles, REST API and MCP so agents resolve human task descriptions without asking for UUIDs.
+- Date-only task deadlines (`due_date`) alongside timezone-aware exact deadlines (`due_at`) with SQLite migration 3.
+- LM Studio/Bionic connection test, unsaved-address model discovery, normalized model type/status and real model-ID selection.
+- Live chat stages, elapsed time, queue state, request cancellation and compact expandable execution details with secret redaction.
+
+### Changed
+
+- Context now includes current local date, time and UTC offset and explicitly prioritizes the newest user message.
+- Tool execution suppresses duplicate successful mutations and unnecessary updates of entities created in the same request; final responses disclose partial failures from actual results.
+- All 19 built-in Skills now contain concise tool rules, ambiguity/error handling, result checks and positive/negative Russian scenarios.
+- Built-in agent and Skill defaults upgrade only unchanged system values; user prompts, tools, Skills and override files remain intact.
+- Memory deduplication conservatively recognizes close lexical rephrasings without embeddings.
+- Chat Markdown bubbles recalculate their full height on content and window changes; conversation history no longer has horizontal scrolling.
+
+### Fixed
+
+- Saving AI settings no longer submits or resets unrelated Telegram, Whisper, backup or general settings.
+- Model selection persists the Runtime `key`, not the display label, and embedding models cannot become the main LLM.
+- Partial task updates no longer turn omitted fields into explicit `null` values.
+- Installer upgrade tests no longer create a control profile under real `%LOCALAPPDATA%`; all automated tests use isolated temporary data directories.
+
+### Testing
+
+- Added regressions for ports/settings, model IDs/types/status, task lookup, partial updates, date-only deadlines, topic changes, duplicate tool calls, partial failures, Skill upgrades, long Markdown messages, trace redaction and test-data isolation.
+- The real Bionic `openai/gpt-oss-20b` suite remains explicitly pending when `127.0.0.1:1235` is unavailable; mock tests are not reported as real-model results.
+
 ## [0.4.0] - 2026-11-27
 
 ### Added

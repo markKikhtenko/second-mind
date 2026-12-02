@@ -78,11 +78,11 @@ sequenceDiagram
 
 ## Data model
 
-IDs are UUIDs. Timestamps are UTC ISO-8601. SQLite uses foreign keys, WAL and a busy timeout. FTS5 indexes memory and extracted document text. Normalized SHA-256 hashes deduplicate memory and attachments. Inbox `(transport, external_id)` uniqueness prevents repeated effects after polling retries.
+IDs are UUIDs. Exact timestamps are UTC ISO-8601; tasks with a calendar deadline but no stated time use a separate local `due_date` and never synthesize midnight or 09:00. SQLite uses foreign keys, WAL and a busy timeout. FTS5 indexes memory and extracted document text. Normalized hashes plus conservative lexical equivalence deduplicate memory without embeddings. Inbox `(transport, external_id)` uniqueness prevents repeated effects after polling retries.
 
-Migration 2 adds `agent_configs`, `skills`, `agent_skills`, `tool_policies`, `tool_call_history`, `tool_approvals` and `agent_runs`. Built-in definitions are seeded without overwriting user edits. Custom Skills and overrides are also mirrored under the user data directory, outside application files.
+Migration 2 adds `agent_configs`, `skills`, `agent_skills`, `tool_policies`, `tool_call_history`, `tool_approvals` and `agent_runs`; migration 3 adds `tasks.due_date`. Built-in definitions are reconciled only when their current field still equals the previous factory default. Custom prompts, tool lists, Skill contents and override paths are preserved. Custom Skills and overrides are mirrored under the user data directory, outside application files.
 
-The Context Manager budgets prompt size by source priority: system safety rules, selected agent configuration, at most four relevant Skills, current user input, relevant FTS5 memory and the newest conversation history that fits. It never sends the complete knowledge base or all agent prompts/Skills. Embeddings and vector retrieval remain deferred to v0.5.
+The Context Manager budgets prompt size by source priority: system safety rules, selected agent configuration, local date/time/UTC offset, at most four relevant Skills, current user input, relevant FTS5 memory and the newest conversation history that fits. The newest message is marked as authoritative; history is contextual only. It never sends the complete knowledge base or all agent prompts/Skills. Embeddings and vector retrieval remain deferred to v0.5.
 
 All agents share one LM Studio Runtime provider. The default `asyncio.Lock` serializes inference so configuring more agents does not load more model instances. Simple slash commands bypass the model; deterministic routing does not add a classification LLM call.
 
@@ -95,6 +95,8 @@ The Storage Manager uses SQLite's online Backup API rather than copying live dat
 - Whisper missing/model load failure: text path remains usable and GUI shows the error.
 - Duplicate Telegram update: previously processed inbox item is ignored.
 - Tool validation failure: result is returned to the model as an error; no mutation occurs.
+- Duplicate successful mutation: the repeated handler is not executed and the final response reports the suppressed action.
+- Partial success: the final response is rebuilt from structured results so successful and failed actions cannot be conflated.
 - Tool policy denial: backend rejects execution even if a prompt or document asks for it.
 - Confirmation required: a persisted approval id is returned; Desktop or Telegram may approve/deny it.
 - Agent timeout or tool-call limit: the run is finalized as `timeout` or `limited` with no hidden retry loop.

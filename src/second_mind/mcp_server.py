@@ -41,6 +41,7 @@ async def create_task(
     priority: int = 0,
     project_id: str | None = None,
     due_at: str | None = None,
+    due_date: str | None = None,
 ) -> dict[str, Any]:
     """Create an actionable task."""
     return await execute("create_task", locals())
@@ -54,6 +55,7 @@ async def update_task(
     status: str | None = None,
     priority: int | None = None,
     due_at: str | None = None,
+    due_date: str | None = None,
 ) -> dict[str, Any]:
     """Update an existing task."""
     return await execute("update_task", locals())
@@ -63,6 +65,17 @@ async def update_task(
 async def get_tasks(status: str | None = None, limit: int = 20) -> dict[str, Any]:
     """List tasks, optionally filtered by status."""
     return await execute("get_tasks", locals())
+
+
+@mcp.tool()
+async def search_tasks(
+    query: str,
+    status: str | None = None,
+    include_completed: bool = False,
+    limit: int = 10,
+) -> dict[str, Any]:
+    """Find existing tasks by their title or description before changing them."""
+    return await execute("search_tasks", locals())
 
 
 @mcp.tool()

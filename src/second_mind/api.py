@@ -179,8 +179,18 @@ def create_app(container: Container | None = None) -> FastAPI:
         return public_settings(target)
 
     @router.get("/models")
-    async def models() -> list[dict[str, Any]]:
-        return await target.llm.list_models()
+    async def models(
+        base_url: str | None = Query(default=None, min_length=1, max_length=2_000),
+    ) -> list[dict[str, Any]]:
+        # The settings screen deliberately passes its current edit value here so
+        # users can discover models before committing a new Runtime address.
+        return await target.llm.list_models(base_url=base_url)
+
+    @router.get("/llm/connection")
+    async def llm_connection(
+        base_url: str | None = Query(default=None, min_length=1, max_length=2_000),
+    ) -> dict[str, Any]:
+        return await target.llm.connection_status(base_url=base_url)
 
     @router.post("/chat", response_model=ChatResponse)
     async def chat(request: ChatRequest) -> ChatResponse:
@@ -215,6 +225,15 @@ def create_app(container: Container | None = None) -> FastAPI:
     @router.get("/tasks")
     async def list_tasks(status: str | None = None, limit: int = Query(100, ge=1, le=500)) -> list[dict[str, Any]]:
         return await target.tasks.list(status, limit)
+
+    @router.get("/tasks/search")
+    async def search_tasks(
+        q: str = Query(min_length=1, max_length=1_000),
+        status: str | None = None,
+        include_completed: bool = False,
+        limit: int = Query(20, ge=1, le=100),
+    ) -> list[dict[str, Any]]:
+        return await target.tasks.search(q, status, include_completed, limit)
 
     @router.patch("/tasks/{task_id}")
     async def update_task(task_id: str, value: TaskUpdate) -> dict[str, Any]:
@@ -536,6 +555,11 @@ def create_app(container: Container | None = None) -> FastAPI:
     @router.get("/orchestrator/status")
     async def orchestrator_status() -> dict[str, Any]:
         status = target.chat.status()
+        status["current_runs"] = [
+            run
+            for run_id in status["running"]
+            if (run := await target.agent_engine.run_detail(run_id)) is not None
+        ]
         status["recent_runs"] = await target.agent_engine.list_runs(20)
         return status
 
