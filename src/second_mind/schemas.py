@@ -228,6 +228,11 @@ class SettingsPatch(BaseModel):
     llm_reasoning_effort: Literal["none", "low", "medium", "high"] | None = None
     telegram_enabled: bool | None = None
     telegram_allowed_user_ids: list[int] | None = None
+    telegram_proxy_mode: Literal["direct", "http", "socks5"] | None = None
+    telegram_proxy_host: str | None = Field(default=None, max_length=253)
+    telegram_proxy_port: int | None = Field(default=None, ge=1, le=65535)
+    telegram_proxy_username: str | None = Field(default=None, max_length=500)
+    telegram_proxy_password: str | None = Field(default=None, max_length=2_000)
     whisper_model: str | None = None
     whisper_device: Literal["cpu", "cuda", "auto"] | None = None
     whisper_compute_type: str | None = None

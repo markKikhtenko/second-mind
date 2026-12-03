@@ -20,6 +20,7 @@ from .repositories import (
     ProjectRepository,
     ReminderRepository,
     TaskRepository,
+    TelegramOutboxRepository,
 )
 from .services import ChatService, DocumentService, SchedulerService, SpeechService
 from .storage import StorageManager
@@ -49,6 +50,7 @@ class Container:
         self.conversations = ConversationRepository(self.db)
         self.reminders = ReminderRepository(self.db)
         self.inbox = InboxRepository(self.db)
+        self.telegram_outbox = TelegramOutboxRepository(self.db)
         self.logs = ExecutionLogRepository(self.db)
         self.storage = StorageManager(
             self.settings, self.config_manager, self.db, self.logs
@@ -80,6 +82,7 @@ class Container:
             self.settings,
             self.secrets,
             self.inbox,
+            self.telegram_outbox,
             self.chat,
             self.speech,
             self.document_service,

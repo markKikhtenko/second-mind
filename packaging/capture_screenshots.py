@@ -32,22 +32,26 @@ def main() -> None:
     window.resize(1500, 920)
     window.show()
     captures = [
-        ("dark", "overview"),
-        ("dark", "assistant"),
-        ("dark", "agents"),
-        ("dark", "skills"),
-        ("dark", "playground"),
-        ("dark", "storage"),
-        ("light", "overview"),
-        ("light", "assistant"),
-        ("light", "agents"),
-        ("light", "skills"),
-        ("light", "playground"),
-        ("light", "storage"),
+        ("dark", "overview", "overview"),
+        ("dark", "assistant", "assistant"),
+        ("dark", "agents", "agents"),
+        ("dark", "skills", "skills"),
+        ("dark", "playground", "playground"),
+        ("dark", "storage", "storage"),
+        ("dark", "telegram", "telegram"),
+        ("dark", "settings", "telegram-settings"),
+        ("light", "overview", "overview"),
+        ("light", "assistant", "assistant"),
+        ("light", "agents", "agents"),
+        ("light", "skills", "skills"),
+        ("light", "playground", "playground"),
+        ("light", "storage", "storage"),
+        ("light", "telegram", "telegram"),
+        ("light", "settings", "telegram-settings"),
     ]
     if args.pages:
         requested = {value.strip() for value in args.pages.split(",") if value.strip()}
-        captures = [item for item in captures if item[1] in requested]
+        captures = [item for item in captures if item[1] in requested or item[2] in requested]
 
     def capture(index: int = 0) -> None:
         if index >= len(captures):
@@ -56,10 +60,13 @@ def main() -> None:
             window.close()
             app.quit()
             return
-        mode, page = captures[index]
+        mode, page, capture_name = captures[index]
         theme.mode = mode
         theme.apply()
         window.open_page(page)
+
+        if capture_name == "telegram-settings":
+            window.pages["settings"].tabs.setCurrentIndex(2)
 
         if page == "assistant":
             chat = window.pages["assistant"]
@@ -93,7 +100,7 @@ def main() -> None:
             )
 
         def save() -> None:
-            destination = args.output / f"{page}-{mode}.png"
+            destination = args.output / f"{capture_name}-{mode}.png"
             if not window.grab().save(str(destination), "PNG"):
                 raise RuntimeError(f"Cannot save {destination}")
             print(destination)

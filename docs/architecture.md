@@ -32,7 +32,8 @@ flowchart LR
 - `api.py`: loopback control plane and GUI contract.
 - `desktop.py`: design-system based GUI, setup wizard, tray lifecycle and operational screens.
 - `ui_theme.py`: theme tokens, scalable SVG icons and reusable visual components.
-- `telegram_gateway.py`: allowlist, idempotent inbox and media ingestion.
+- `telegram_gateway.py`: private-chat allowlist, commands, media ingestion, proxy session and durable delivery worker.
+- `telegram_formatting.py`: untrusted Markdown to safe Telegram HTML and tag-aware message splitting.
 - `llm.py`: supported LM Studio API adapter.
 - `agent_engine.py`: persistent agent/Skill registry, routing, bounded context, policies, approvals and run traces.
 - `services.py`: sequential orchestration, cancellation, speech, documents, scheduler and backup.
@@ -71,14 +72,19 @@ sequenceDiagram
     Core->>LLM: tool result
   end
   LLM-->>Core: final response
-  Core->>DB: response + execution log
-  Core-->>Gateway: response
-  Gateway-->>User: response
+  Core->>DB: response + execution log + processing completed
+  Core->>DB: durable outbox item
+  Core-->>Gateway: wake delivery worker
+  Gateway->>DB: claim due outbox item
+  Gateway-->>User: formatted response
+  Gateway->>DB: message id + delivered state
 ```
 
 ## Data model
 
-IDs are UUIDs. Exact timestamps are UTC ISO-8601; tasks with a calendar deadline but no stated time use a separate local `due_date` and never synthesize midnight or 09:00. Relative dates and weekdays enter tools as verbatim `due_expression` values and are resolved deterministically by backend code from one fixed local request timestamp. SQLite uses foreign keys, WAL and a busy timeout. FTS5 indexes memory and extracted document text. Normalized hashes plus conservative lexical equivalence deduplicate memory without embeddings. Inbox `(transport, external_id)` uniqueness prevents repeated effects after polling retries.
+IDs are UUIDs. Exact timestamps are UTC ISO-8601; tasks with a calendar deadline but no stated time use a separate local `due_date` and never synthesize midnight or 09:00. Relative dates and weekdays enter tools as verbatim `due_expression` values and are resolved deterministically by backend code from one fixed local request timestamp. SQLite uses foreign keys, WAL and a busy timeout. FTS5 indexes memory and extracted document text. Normalized hashes plus conservative lexical equivalence deduplicate memory without embeddings. Inbox `(transport, external_id)` uniqueness prevents repeated effects after polling retries. Migration 4 separates `processing_status` from `delivery_status` and adds `telegram_outbox`, delivery-attempt history and persistent dialog ids.
+
+Telegram delivery is intentionally at-least-once, not exactly-once: Telegram Bot API has no idempotency key and a connection can fail after Telegram accepted a message but before the client received its id. Confirmed chunk ids are persisted immediately and are never resent; an unacknowledged in-flight chunk may be duplicated after recovery. Retries are bounded and distinguish transient network/server/RetryAfter failures from permanent Bot API errors. Incoming attachment file ids are persisted before `getFile`; metadata and file downloads use 2/4/8-second retries. An exhausted or interrupted download stays in a recoverable inbox stage, while any item that reached inference is never automatically replayed.
 
 Migration 2 adds `agent_configs`, `skills`, `agent_skills`, `tool_policies`, `tool_call_history`, `tool_approvals` and `agent_runs`; migration 3 adds `tasks.due_date`. Built-in definitions are reconciled only when their current field still equals the previous factory default. Custom prompts, tool lists, Skill contents and override paths are preserved. Custom Skills and overrides are mirrored under the user data directory, outside application files.
 
@@ -91,8 +97,8 @@ The Storage Manager uses SQLite's online Backup API rather than copying live dat
 ## Failure behavior
 
 - LM Studio unavailable: chat returns 503; tasks, memory, files and GUI remain usable.
-- Telegram unavailable: Core remains healthy and records the error.
-- Whisper missing/model load failure: text path remains usable and GUI shows the error.
+- Telegram unavailable: processing remains completed, the generated response remains in outbox, Core stays healthy and delivery retries are bounded.
+- Whisper missing/model load failure: text path remains usable and GUI shows the error. Diagnostics expose faster-whisper, PyAV and bundled FFmpeg library versions; the frozen Core includes the Silero VAD asset.
 - Duplicate Telegram update: previously processed inbox item is ignored.
 - Tool validation failure: result is returned to the model as an error; no mutation occurs.
 - Duplicate successful mutation: the repeated handler is not executed and the final response reports the suppressed action.

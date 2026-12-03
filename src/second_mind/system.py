@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib.util
 import os
 import platform
 import subprocess
@@ -9,6 +10,8 @@ from pathlib import Path
 from typing import Any
 
 import psutil
+
+from .runtime_info import audio_runtime_info
 
 
 def diagnostics() -> dict[str, Any]:
@@ -38,6 +41,17 @@ def diagnostics() -> dict[str, Any]:
         }
     except (OSError, subprocess.SubprocessError, IndexError, ValueError):
         pass
+    runtime_dependencies = {
+        name: importlib.util.find_spec(module) is not None
+        for name, module in {
+            "httpx": "httpx",
+            "telegram": "aiogram",
+            "telegram_proxy": "aiohttp_socks",
+            "tls_certificates": "certifi",
+            "credential_manager": "keyring.backends.Windows",
+            "sqlite": "sqlite3",
+        }.items()
+    }
     return {
         "cpu_percent": cpu_percent,
         "ram_used_bytes": memory.used,
@@ -47,6 +61,10 @@ def diagnostics() -> dict[str, Any]:
         "platform": platform.platform(),
         "python": platform.python_version(),
         "pid": os.getpid(),
+        "frozen": bool(getattr(sys, "frozen", False)),
+        "runtime_dependencies": runtime_dependencies,
+        "runtime_dependencies_ok": all(runtime_dependencies.values()),
+        "audio_runtime": audio_runtime_info(),
     }
 
 

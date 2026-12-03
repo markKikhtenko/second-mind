@@ -554,9 +554,11 @@ class InboxRepository:
                 return str(existing[0]), False
             connection.execute(
                 """INSERT INTO inbox
-                (id,transport,external_id,sender_id,payload_json,status,created_at,updated_at)
-                VALUES (?,?,?,?,?,'pending',?,?)""",
-                (item_id, transport, external_id, sender_id, _json(payload), now, now),
+                (id,transport,external_id,sender_id,payload_json,status,
+                 processing_status,delivery_status,processing_stage,next_processing_at,
+                 created_at,updated_at)
+                VALUES (?,?,?,?,?,'received','pending','not_applicable','received',?,?,?)""",
+                (item_id, transport, external_id, sender_id, _json(payload), now, now, now),
             )
             return item_id, True
 
@@ -565,15 +567,467 @@ class InboxRepository:
         return _decode(row, ("payload_json",)) or {}, created
 
     async def mark(self, item_id: str, status: str, error: str | None = None) -> None:
+        processing = {
+            "received": "pending",
+            "pending": "pending",
+            "processing": "processing",
+            "processed": "completed",
+            "failed": "failed",
+        }.get(status)
         await self.db.execute(
-            """UPDATE inbox SET status=?, attempts=attempts+1, last_error=?, updated_at=?
+            """UPDATE inbox SET status=?, attempts=attempts+1, last_error=?,
+            processing_status=COALESCE(?,processing_status),
+            processed_at=CASE WHEN ? IN ('completed','failed') THEN ? ELSE processed_at END,
+            updated_at=?
             WHERE id=?""",
-            (status, error[:2000] if error else None, utcnow(), item_id),
+            (
+                status,
+                error[:2000] if error else None,
+                processing,
+                processing,
+                utcnow(),
+                utcnow(),
+                item_id,
+            ),
+        )
+
+    async def mark_processing(
+        self, item_id: str, status: str, error: str | None = None
+    ) -> None:
+        legacy = {
+            "pending": "pending",
+            "processing": "processing",
+            "completed": "processed",
+            "failed": "failed",
+            "cancelled": "failed",
+        }.get(status, status)
+        await self.db.execute(
+            """UPDATE inbox SET status=?, processing_status=?, last_error=?,
+            attempts=attempts+CASE WHEN ?='processing' THEN 1 ELSE 0 END,
+            processed_at=CASE WHEN ? IN ('completed','failed','cancelled') THEN ? ELSE processed_at END,
+            updated_at=? WHERE id=?""",
+            (
+                legacy,
+                status,
+                error[:2000] if error else None,
+                status,
+                status,
+                utcnow(),
+                utcnow(),
+                item_id,
+            ),
+        )
+
+    async def claim_processing(self, item_id: str) -> dict[str, Any] | None:
+        now = utcnow()
+
+        def claim(connection: sqlite3.Connection) -> dict[str, Any] | None:
+            row = connection.execute(
+                """SELECT * FROM inbox WHERE id=?
+                AND processing_status IN ('pending','network_failed')
+                AND processing_stage IN ('received','download','transcribe')""",
+                (item_id,),
+            ).fetchone()
+            if not row:
+                return None
+            connection.execute(
+                """UPDATE inbox SET status='processing',processing_status='processing',
+                attempts=attempts+1,last_error=NULL,updated_at=? WHERE id=?""",
+                (now, item_id),
+            )
+            return dict(
+                connection.execute("SELECT * FROM inbox WHERE id=?", (item_id,)).fetchone()
+            )
+
+        return _decode(await self.db.run(claim), ("payload_json",))
+
+    async def claim_recoverable(self) -> dict[str, Any] | None:
+        now = utcnow()
+
+        def claim(connection: sqlite3.Connection) -> dict[str, Any] | None:
+            row = connection.execute(
+                """SELECT id FROM inbox WHERE transport='telegram'
+                AND processing_status IN ('pending','network_failed')
+                AND processing_stage IN ('received','download','transcribe')
+                AND COALESCE(next_processing_at,created_at)<=?
+                ORDER BY created_at LIMIT 1""",
+                (now,),
+            ).fetchone()
+            if not row:
+                return None
+            item_id = str(row[0])
+            connection.execute(
+                """UPDATE inbox SET status='processing',processing_status='processing',
+                attempts=attempts+1,last_error=NULL,updated_at=? WHERE id=?""",
+                (now, item_id),
+            )
+            return dict(
+                connection.execute("SELECT * FROM inbox WHERE id=?", (item_id,)).fetchone()
+            )
+
+        return _decode(await self.db.run(claim), ("payload_json",))
+
+    async def mark_processing_stage(
+        self,
+        item_id: str,
+        status: str,
+        stage: str,
+        error: str | None = None,
+        next_processing_at: str | None = None,
+    ) -> None:
+        legacy = {
+            "pending": "pending",
+            "processing": "processing",
+            "network_failed": "retry_wait",
+            "completed": "processed",
+            "failed": "failed",
+            "cancelled": "failed",
+        }.get(status, status)
+        await self.db.execute(
+            """UPDATE inbox SET status=?,processing_status=?,processing_stage=?,
+            last_error=?,next_processing_at=?,
+            processed_at=CASE WHEN ? IN ('completed','failed','cancelled') THEN ? ELSE processed_at END,
+            updated_at=? WHERE id=?""",
+            (
+                legacy,
+                status,
+                stage,
+                error[:2000] if error else None,
+                next_processing_at,
+                status,
+                utcnow(),
+                utcnow(),
+                item_id,
+            ),
+        )
+
+    async def recover_interrupted_downloads(self) -> int:
+        now = utcnow()
+
+        def recover(connection: sqlite3.Connection) -> int:
+            recoverable = connection.execute(
+                """UPDATE inbox SET status='retry_wait',processing_status='network_failed',
+                last_error='Core stopped before Telegram inference',
+                next_processing_at=?,updated_at=? WHERE transport='telegram'
+                AND processing_status='processing'
+                AND processing_stage IN ('received','download','transcribe')""",
+                (now, now),
+            ).rowcount
+            connection.execute(
+                """UPDATE inbox SET status='failed',processing_status='failed',
+                last_error='Core stopped after inference began; automatic replay was suppressed',
+                processed_at=?,updated_at=? WHERE transport='telegram'
+                AND processing_status='processing'
+                AND processing_stage NOT IN ('received','download','transcribe')""",
+                (now, now),
+            )
+            return recoverable
+
+        return await self.db.run(recover)
+
+    async def mark_delivery(self, item_id: str, status: str) -> None:
+        legacy = {
+            "pending": "delivery_pending",
+            "delivered": "delivered",
+            "failed": "delivery_failed",
+            "cancelled": "delivery_cancelled",
+        }.get(status, "processed")
+        await self.db.execute(
+            "UPDATE inbox SET status=?,delivery_status=?,updated_at=? WHERE id=?",
+            (legacy, status, utcnow(), item_id),
         )
 
     async def counts(self) -> dict[str, int]:
         rows = await self.db.fetch_all("SELECT status,COUNT(*) AS count FROM inbox GROUP BY status")
         return {str(row["status"]): int(row["count"]) for row in rows}
+
+    async def metrics(self) -> dict[str, Any]:
+        return (
+            await self.db.fetch_one(
+                """SELECT COUNT(*) AS received,
+                SUM(CASE WHEN processing_status='completed' THEN 1 ELSE 0 END) AS processed,
+                MAX(created_at) AS last_received_at,
+                MAX(processed_at) AS last_processed_at
+                FROM inbox WHERE transport='telegram'"""
+            )
+            or {}
+        )
+
+
+class TelegramOutboxRepository:
+    ACTIVE_STATUSES = ("pending", "sending", "retry_wait")
+
+    def __init__(self, db: Database) -> None:
+        self.db = db
+
+    async def enqueue(
+        self,
+        chat_id: str,
+        recipient_id: str,
+        markdown_text: str,
+        inbox_id: str | None = None,
+    ) -> dict[str, Any]:
+        outbox_id, now = new_id(), utcnow()
+
+        def insert(connection: sqlite3.Connection) -> str:
+            if inbox_id:
+                existing = connection.execute(
+                    "SELECT id FROM telegram_outbox WHERE inbox_id=? ORDER BY created_at LIMIT 1",
+                    (inbox_id,),
+                ).fetchone()
+                if existing:
+                    return str(existing[0])
+            connection.execute(
+                """INSERT INTO telegram_outbox
+                (id,inbox_id,chat_id,recipient_id,markdown_text,status,next_attempt_at,
+                 created_at,updated_at)
+                VALUES (?,?,?,?,?,'pending',?,?,?)""",
+                (
+                    outbox_id,
+                    inbox_id,
+                    chat_id,
+                    recipient_id,
+                    markdown_text,
+                    now,
+                    now,
+                    now,
+                ),
+            )
+            if inbox_id:
+                connection.execute(
+                    """UPDATE inbox SET status='delivery_pending',delivery_status='pending',
+                    updated_at=? WHERE id=?""",
+                    (now, inbox_id),
+                )
+            return outbox_id
+
+        actual_id = await self.db.run(insert)
+        return await self.get(actual_id) or {}
+
+    async def recover_interrupted(self) -> int:
+        now = utcnow()
+        return await self.db.execute(
+            """UPDATE telegram_outbox SET status='retry_wait',next_attempt_at=?,
+            last_error='Core restarted while delivery acknowledgement was pending',
+            updated_at=? WHERE status='sending'""",
+            (now, now),
+        )
+
+    @staticmethod
+    def _decode_outbox(row: dict[str, Any] | None) -> dict[str, Any] | None:
+        return _decode(row, ("telegram_message_ids_json",))
+
+    async def get(self, outbox_id: str) -> dict[str, Any] | None:
+        return self._decode_outbox(
+            await self.db.fetch_one("SELECT * FROM telegram_outbox WHERE id=?", (outbox_id,))
+        )
+
+    async def claim_due(self) -> dict[str, Any] | None:
+        now = utcnow()
+
+        def claim(connection: sqlite3.Connection) -> dict[str, Any] | None:
+            row = connection.execute(
+                """SELECT * FROM telegram_outbox
+                WHERE status IN ('pending','retry_wait') AND next_attempt_at<=?
+                ORDER BY next_attempt_at,created_at LIMIT 1""",
+                (now,),
+            ).fetchone()
+            if not row:
+                return None
+            changed = connection.execute(
+                """UPDATE telegram_outbox SET status='sending',attempts=attempts+1,
+                updated_at=? WHERE id=? AND status IN ('pending','retry_wait')""",
+                (now, row["id"]),
+            ).rowcount
+            if not changed:
+                return None
+            claimed = dict(
+                connection.execute(
+                    "SELECT * FROM telegram_outbox WHERE id=?", (row["id"],)
+                ).fetchone()
+            )
+            return self._decode_outbox(claimed)
+
+        return await self.db.run(claim)
+
+    async def record_chunk(self, outbox_id: str, message_id: int) -> None:
+        def update(connection: sqlite3.Connection) -> None:
+            row = connection.execute(
+                """SELECT telegram_message_ids_json,delivered_chunks
+                FROM telegram_outbox WHERE id=?""",
+                (outbox_id,),
+            ).fetchone()
+            if not row:
+                return
+            identifiers = json.loads(row[0])
+            identifiers.append(int(message_id))
+            connection.execute(
+                """UPDATE telegram_outbox SET telegram_message_ids_json=?,
+                delivered_chunks=?,updated_at=? WHERE id=?""",
+                (_json(identifiers), int(row[1]) + 1, utcnow(), outbox_id),
+            )
+
+        await self.db.run(update)
+
+    async def delivered(self, outbox_id: str) -> None:
+        now = utcnow()
+
+        def update(connection: sqlite3.Connection) -> None:
+            row = connection.execute(
+                "SELECT inbox_id,attempts,telegram_message_ids_json FROM telegram_outbox WHERE id=?",
+                (outbox_id,),
+            ).fetchone()
+            if not row:
+                return
+            connection.execute(
+                """UPDATE telegram_outbox SET status='delivered',last_error=NULL,
+                delivered_at=?,updated_at=? WHERE id=?""",
+                (now, now, outbox_id),
+            )
+            connection.execute(
+                """INSERT INTO telegram_delivery_attempts
+                (id,outbox_id,attempt,status,telegram_message_ids_json,created_at)
+                VALUES (?,?,?,'delivered',?,?)""",
+                (new_id(), outbox_id, int(row[1]), row[2], now),
+            )
+            if row[0]:
+                connection.execute(
+                    """UPDATE inbox SET status='delivered',delivery_status='delivered',
+                    updated_at=? WHERE id=?""",
+                    (now, row[0]),
+                )
+
+        await self.db.run(update)
+
+    async def failed(
+        self,
+        outbox_id: str,
+        error: str,
+        *,
+        next_attempt_at: str | None,
+    ) -> None:
+        now = utcnow()
+        safe_error = error[:2000]
+        final = next_attempt_at is None
+
+        def update(connection: sqlite3.Connection) -> None:
+            row = connection.execute(
+                "SELECT inbox_id,attempts,telegram_message_ids_json FROM telegram_outbox WHERE id=?",
+                (outbox_id,),
+            ).fetchone()
+            if not row:
+                return
+            status = "failed" if final else "retry_wait"
+            connection.execute(
+                """UPDATE telegram_outbox SET status=?,last_error=?,next_attempt_at=?,
+                updated_at=? WHERE id=?""",
+                (status, safe_error, next_attempt_at or now, now, outbox_id),
+            )
+            connection.execute(
+                """INSERT INTO telegram_delivery_attempts
+                (id,outbox_id,attempt,status,error,telegram_message_ids_json,created_at)
+                VALUES (?,?,?,?,?,?,?)""",
+                (new_id(), outbox_id, int(row[1]), status, safe_error, row[2], now),
+            )
+            if final and row[0]:
+                connection.execute(
+                    """UPDATE inbox SET status='delivery_failed',delivery_status='failed',
+                    updated_at=? WHERE id=?""",
+                    (now, row[0]),
+                )
+
+        await self.db.run(update)
+
+    async def retry(self, outbox_id: str) -> bool:
+        return bool(
+            await self.db.execute(
+                """UPDATE telegram_outbox SET status='pending',next_attempt_at=?,
+                last_error=NULL,updated_at=? WHERE id=? AND status IN ('failed','retry_wait')""",
+                (utcnow(), utcnow(), outbox_id),
+            )
+        )
+
+    async def cancel(self, outbox_id: str) -> bool:
+        now = utcnow()
+
+        def update(connection: sqlite3.Connection) -> bool:
+            row = connection.execute(
+                "SELECT inbox_id FROM telegram_outbox WHERE id=?", (outbox_id,)
+            ).fetchone()
+            if not row:
+                return False
+            changed = connection.execute(
+                """UPDATE telegram_outbox SET status='cancelled',cancelled_at=?,updated_at=?
+                WHERE id=? AND status IN ('pending','retry_wait')""",
+                (now, now, outbox_id),
+            ).rowcount
+            if changed and row[0]:
+                connection.execute(
+                    """UPDATE inbox SET status='delivery_cancelled',delivery_status='cancelled',
+                    updated_at=? WHERE id=?""",
+                    (now, row[0]),
+                )
+            return bool(changed)
+
+        return await self.db.run(update)
+
+    async def list(self, limit: int = 100) -> list[dict[str, Any]]:
+        rows = await self.db.fetch_all(
+            "SELECT * FROM telegram_outbox ORDER BY created_at DESC LIMIT ?", (limit,)
+        )
+        return [self._decode_outbox(row) or {} for row in rows]
+
+    async def detail(self, outbox_id: str) -> dict[str, Any] | None:
+        item = await self.get(outbox_id)
+        if not item:
+            return None
+        attempts = await self.db.fetch_all(
+            """SELECT * FROM telegram_delivery_attempts WHERE outbox_id=?
+            ORDER BY created_at DESC""",
+            (outbox_id,),
+        )
+        item["delivery_attempts"] = [
+            _decode(row, ("telegram_message_ids_json",)) or {} for row in attempts
+        ]
+        return item
+
+    async def counts(self) -> dict[str, int]:
+        rows = await self.db.fetch_all(
+            "SELECT status,COUNT(*) AS count FROM telegram_outbox GROUP BY status"
+        )
+        return {str(row["status"]): int(row["count"]) for row in rows}
+
+    async def metrics(self) -> dict[str, Any]:
+        return (
+            await self.db.fetch_one(
+                """SELECT
+                SUM(CASE WHEN status='delivered' THEN 1 ELSE 0 END) AS delivered,
+                SUM(CASE WHEN status='failed' THEN 1 ELSE 0 END) AS failed,
+                SUM(CASE WHEN status IN ('pending','sending','retry_wait') THEN 1 ELSE 0 END) AS queued,
+                COALESCE(SUM(CASE WHEN attempts>1 THEN attempts-1 ELSE 0 END),0) AS retries,
+                MAX(delivered_at) AS last_delivered_at
+                FROM telegram_outbox"""
+            )
+            or {}
+        )
+
+    async def conversation_id(self, chat_id: str) -> str:
+        row = await self.db.fetch_one(
+            "SELECT conversation_id FROM telegram_dialogs WHERE chat_id=?", (chat_id,)
+        )
+        if row:
+            return str(row["conversation_id"])
+        return await self.new_conversation(chat_id)
+
+    async def new_conversation(self, chat_id: str) -> str:
+        conversation_id = f"telegram:{chat_id}:{new_id()}"
+        await self.db.execute(
+            """INSERT INTO telegram_dialogs(chat_id,conversation_id,updated_at) VALUES (?,?,?)
+            ON CONFLICT(chat_id) DO UPDATE SET conversation_id=excluded.conversation_id,
+            updated_at=excluded.updated_at""",
+            (chat_id, conversation_id, utcnow()),
+        )
+        return conversation_id
 
 
 class ExecutionLogRepository:

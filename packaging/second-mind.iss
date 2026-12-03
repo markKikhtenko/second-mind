@@ -1,6 +1,6 @@
 #define MyAppName "Second Mind"
 #ifndef MyAppVersion
-  #define MyAppVersion "0.4.4"
+  #define MyAppVersion "0.4.5"
 #endif
 #define MyAppPublisher "Second Mind Contributors"
 #define MyAppExeName "second-mind-desktop.exe"
@@ -47,12 +47,12 @@ Name: "desktopicon"; Description: "Создать ярлык на рабочем
 Name: "autostart"; Description: "Запускать фоновый Core при входе в Windows"; GroupDescription: "Автозапуск:"
 
 [Icons]
-Name: "{group}\Second Mind"; Filename: "{app}\second-mind-desktop\{#MyAppExeName}"; IconFilename: "{app}\app-icon.ico"; IconIndex: 0
+Name: "{group}\Second Mind"; Filename: "{app}\second-mind-desktop\{#MyAppExeName}"; IconFilename: "{app}\app-icon.ico"; IconIndex: 0; Check: ShouldCreateApplicationShortcuts
 Name: "{group}\Удалить Second Mind"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\Second Mind"; Filename: "{app}\second-mind-desktop\{#MyAppExeName}"; IconFilename: "{app}\app-icon.ico"; IconIndex: 0; Tasks: desktopicon
+Name: "{autodesktop}\Second Mind"; Filename: "{app}\second-mind-desktop\{#MyAppExeName}"; IconFilename: "{app}\app-icon.ico"; IconIndex: 0; Tasks: desktopicon; Check: ShouldCreateApplicationShortcuts
 
 [Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "SecondMindCore"; ValueData: """{app}\second-mind-core\second-mind-core.exe"""; Flags: uninsdeletevalue; Tasks: autostart
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "SecondMindCore"; ValueData: """{app}\second-mind-core\second-mind-core.exe"""; Flags: uninsdeletevalue; Tasks: autostart; Check: ShouldApplyInitialOptions
 
 [Run]
 Filename: "{app}\second-mind-desktop\{#MyAppExeName}"; Description: "Запустить Second Mind"; Flags: nowait postinstall skipifsilent
@@ -64,6 +64,34 @@ Type: filesandordirs; Name: "{app}\second-mind-mcp"
 Type: files; Name: "{app}\second-mind-updater.exe"
 
 [Code]
+var
+  ExistingInstallation: Boolean;
+
+function IsRepairMode: Boolean;
+begin
+  Result := CompareText(ExpandConstant('{param:REPAIR|0}'), '1') = 0;
+end;
+
+function ShouldCreateApplicationShortcuts: Boolean;
+begin
+  { Inno reprocesses [Icons] on an in-place install. Skipping these entries is
+    essential: Explorer stores desktop coordinates against the existing .lnk
+    object, and an updater must not recreate a shortcut the user deleted. }
+  Result := (not ExistingInstallation) or IsRepairMode;
+end;
+
+function ShouldApplyInitialOptions: Boolean;
+begin
+  { GUI-managed autostart is user state and must survive an update unchanged. }
+  Result := (not ExistingInstallation) or IsRepairMode;
+end;
+
+procedure InitializeWizard();
+begin
+  ExistingInstallation := FileExists(
+    ExpandConstant('{app}\second-mind-desktop\{#MyAppExeName}'));
+end;
+
 function InitializeUninstall(): Boolean;
 begin
   Result := True;

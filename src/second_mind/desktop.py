@@ -102,6 +102,10 @@ from .ui_theme import (
     svg_icon,
 )
 
+# Historical value used by v0.4.x. It is intentionally permanent: changing it
+# would break Windows taskbar/Start identity during an in-place update.
+APP_USER_MODEL_ID = "SecondMind.SecondMind.0.4"
+
 
 def asset_path(name: str) -> Path:
     bundled = Path(getattr(sys, "_MEIPASS", Path(__file__).parent))
@@ -2481,10 +2485,45 @@ class TelegramPage(BasePage):
         controls.body.addLayout(actions)
         controls.body.addWidget(self.error)
         self.layout.addWidget(controls)
+        metrics = Card()
+        metrics_title = QLabel("Фактические показатели")
+        metrics_title.setObjectName("sectionTitle")
+        self.metrics = QLabel("—")
+        self.metrics.setWordWrap(True)
+        self.metrics.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        metrics.body.addWidget(metrics_title)
+        metrics.body.addWidget(self.metrics)
+        self.layout.addWidget(metrics)
+        queue = Card()
+        queue_title = QLabel("Очередь исходящих сообщений")
+        queue_title.setObjectName("sectionTitle")
+        self.outbox = QTableWidget(0, 5)
+        self.outbox.setHorizontalHeaderLabels(
+            ["ID", "Состояние", "Попытки", "Ответ", "Последняя ошибка"]
+        )
+        self.outbox.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.outbox.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.outbox.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        queue_actions = QHBoxLayout()
+        queue_actions.addWidget(
+            self.button("Повторить доставку", "refresh", self.retry_selected, kind="secondary")
+        )
+        queue_actions.addWidget(
+            self.button("Состояние и попытки", "logs", self.show_selected, kind="secondary")
+        )
+        queue_actions.addWidget(
+            self.button("Отменить", "delete", self.cancel_selected, kind="secondary")
+        )
+        queue_actions.addStretch()
+        queue.body.addWidget(queue_title)
+        queue.body.addWidget(self.outbox)
+        queue.body.addLayout(queue_actions)
+        self.layout.addWidget(queue)
         self.layout.addStretch()
 
     def refresh(self) -> None:
         self.work(lambda: self.client.request("GET", "/telegram/status"), self.render)
+        self.work(lambda: self.client.request("GET", "/telegram/outbox"), self.render_outbox)
 
     def action(self, action: str) -> None:
         self.work(lambda: self.client.request("POST", f"/telegram/{action}"), self.render)
@@ -2514,6 +2553,85 @@ class TelegramPage(BasePage):
             f"Последняя ошибка: {result['last_error']}"
             if result.get("last_error")
             else "Ошибок соединения нет."
+        )
+        self.metrics.setText(
+            "\n".join(
+                (
+                    f"Long polling: {result.get('long_polling', 'stopped')}",
+                    f"Telegram API: {'доступен' if result.get('api_available') else 'нет подтверждения'}",
+                    f"Подключение: {result.get('connection_mode', 'direct')}",
+                    f"Последнее соединение: {result.get('last_successful_connection_at') or '—'}",
+                    f"Последнее сообщение: {result.get('last_received_at') or '—'}",
+                    f"Получено / обработано / доставлено: {result.get('received', 0)} / {result.get('processed', 0)} / {result.get('delivered', 0)}",
+                    f"В очереди / ошибок / повторов: {result.get('queued', 0)} / {result.get('failed_deliveries', 0)} / {result.get('retries', 0)}",
+                )
+            )
+        )
+
+    def render_outbox(self, rows: list[dict[str, Any]]) -> None:
+        self.outbox.setRowCount(len(rows))
+        for row_index, row in enumerate(rows):
+            values = (
+                str(row.get("id", "")),
+                str(row.get("status", "")),
+                str(row.get("attempts", 0)),
+                str(row.get("markdown_text", ""))[:240],
+                str(row.get("last_error") or ""),
+            )
+            for column, value in enumerate(values):
+                self.outbox.setItem(row_index, column, QTableWidgetItem(value))
+
+    def selected_outbox_id(self) -> str | None:
+        row = self.outbox.currentRow()
+        item = self.outbox.item(row, 0) if row >= 0 else None
+        return item.text() if item else None
+
+    def retry_selected(self) -> None:
+        outbox_id = self.selected_outbox_id()
+        if not outbox_id:
+            self.show_error("Выберите сообщение в очереди.")
+            return
+        self.work(
+            lambda: self.client.request("POST", f"/telegram/outbox/{outbox_id}/retry"),
+            lambda _result: self.refresh(),
+        )
+
+    def cancel_selected(self) -> None:
+        outbox_id = self.selected_outbox_id()
+        if not outbox_id:
+            self.show_error("Выберите ожидающее сообщение.")
+            return
+        if QMessageBox.question(
+            self,
+            "Отменить доставку",
+            "Отменить ожидающую отправку? Обработка запроса повторно не запускается.",
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        self.work(
+            lambda: self.client.request("POST", f"/telegram/outbox/{outbox_id}/cancel"),
+            lambda _result: self.refresh(),
+        )
+
+    def show_selected(self) -> None:
+        outbox_id = self.selected_outbox_id()
+        if not outbox_id:
+            self.show_error("Выберите сообщение.")
+            return
+
+        def show(result: dict[str, Any]) -> None:
+            attempts = result.get("delivery_attempts") or []
+            history = "\n".join(
+                f"{item.get('created_at')} — {item.get('status')}: {item.get('error') or 'OK'}"
+                for item in attempts
+            ) or "Попыток доставки пока не было."
+            QMessageBox.information(
+                self,
+                "Состояние доставки",
+                f"Статус: {result.get('status')}\nПопытки: {result.get('attempts', 0)}\n\n{history}",
+            )
+
+        self.work(
+            lambda: self.client.request("GET", f"/telegram/outbox/{outbox_id}"), show
         )
 
 
@@ -3025,9 +3143,26 @@ class SettingsPage(BasePage):
         self.allowed_ids = QLineEdit()
         self.allowed_ids.setPlaceholderText("123456789, 987654321")
         self.telegram_enabled = QCheckBox("Запускать Telegram вместе с Core")
+        self.telegram_proxy_mode = QComboBox()
+        self.telegram_proxy_mode.addItem("Прямое подключение", "direct")
+        self.telegram_proxy_mode.addItem("HTTP-прокси", "http")
+        self.telegram_proxy_mode.addItem("SOCKS5-прокси", "socks5")
+        self.telegram_proxy_host = QLineEdit()
+        self.telegram_proxy_host.setPlaceholderText("127.0.0.1")
+        self.telegram_proxy_port = QSpinBox()
+        self.telegram_proxy_port.setRange(1, 65535)
+        self.telegram_proxy_port.setValue(8080)
+        self.telegram_proxy_username = QLineEdit()
+        self.telegram_proxy_password = QLineEdit()
+        self.telegram_proxy_password.setEchoMode(QLineEdit.EchoMode.Password)
         form.addRow("Bot token", self.telegram_token)
         form.addRow("Разрешённые User ID", self.allowed_ids)
         form.addRow("Шлюз", self.telegram_enabled)
+        form.addRow("Подключение", self.telegram_proxy_mode)
+        form.addRow("Адрес прокси", self.telegram_proxy_host)
+        form.addRow("Порт прокси", self.telegram_proxy_port)
+        form.addRow("Логин прокси", self.telegram_proxy_username)
+        form.addRow("Пароль прокси", self.telegram_proxy_password)
         card.body.addLayout(form)
         controls = QHBoxLayout()
         controls.addWidget(
@@ -3148,6 +3283,18 @@ class SettingsPage(BasePage):
             ", ".join(str(item) for item in value.get("telegram_allowed_user_ids", []))
         )
         self.telegram_enabled.setChecked(bool(value.get("telegram_enabled")))
+        self.telegram_proxy_mode.setCurrentIndex(
+            max(0, self.telegram_proxy_mode.findData(value.get("telegram_proxy_mode", "direct")))
+        )
+        self.telegram_proxy_host.setText(value.get("telegram_proxy_host") or "")
+        if value.get("telegram_proxy_port"):
+            self.telegram_proxy_port.setValue(int(value["telegram_proxy_port"]))
+        self.telegram_proxy_username.setPlaceholderText(
+            "Настроен" if value.get("telegram_proxy_username_configured") else "Не настроен"
+        )
+        self.telegram_proxy_password.setPlaceholderText(
+            "Настроен" if value.get("telegram_proxy_password_configured") else "Не настроен"
+        )
         self.telegram_token.setPlaceholderText(
             "Настроен" if value.get("telegram_token_configured") else "Не настроен"
         )
@@ -3222,13 +3369,26 @@ class SettingsPage(BasePage):
         payload: dict[str, Any] = {
             "telegram_allowed_user_ids": ids,
             "telegram_enabled": self.telegram_enabled.isChecked(),
+            "telegram_proxy_mode": self.telegram_proxy_mode.currentData(),
+            "telegram_proxy_host": self.telegram_proxy_host.text().strip() or None,
+            "telegram_proxy_port": (
+                self.telegram_proxy_port.value()
+                if self.telegram_proxy_mode.currentData() != "direct"
+                else None
+            ),
         }
         if self.telegram_token.text():
             payload["telegram_token"] = self.telegram_token.text()
+        if self.telegram_proxy_username.text():
+            payload["telegram_proxy_username"] = self.telegram_proxy_username.text()
+        if self.telegram_proxy_password.text():
+            payload["telegram_proxy_password"] = self.telegram_proxy_password.text()
         self.work(
             lambda: self.client.request("PATCH", "/settings", json=payload),
             lambda _result: (
                 self.telegram_token.clear(),
+                self.telegram_proxy_username.clear(),
+                self.telegram_proxy_password.clear(),
                 QMessageBox.information(
                     self, "Настройки", "Настройки Telegram сохранены."
                 ),
@@ -3344,8 +3504,13 @@ class SettingsPage(BasePage):
     def speech_ready(self, result: dict[str, Any]) -> None:
         self.speech_progress.setRange(0, 100)
         self.speech_progress.setValue(100 if result.get("loaded") else 0)
+        runtime = result.get("runtime", {})
+        runtime_text = (
+            f"faster-whisper {runtime.get('faster_whisper') or '—'} • "
+            f"PyAV {runtime.get('pyav') or '—'}"
+        )
         self.speech_status.setText(
-            f"Модель {result.get('model')} загружена на {result.get('device')}."
+            f"Модель {result.get('model')} загружена на {result.get('device')}.\n{runtime_text}"
         )
 
     def speech_failed(self, message: str) -> None:
@@ -3403,6 +3568,9 @@ class SettingsPage(BasePage):
             f"Core {value.get('core', {}).get('version', '—')} • PID {system.get('pid', '—')}\n"
             f"{system.get('platform', '—')}\nPython {system.get('python', '—')}"
             f"\nLLM {llm.get('current_model') or 'не выбрана'}: {llm_status}"
+            f"\nАудио: faster-whisper "
+            f"{system.get('audio_runtime', {}).get('faster_whisper') or '—'} • PyAV "
+            f"{system.get('audio_runtime', {}).get('pyav') or '—'}"
         )
 
     def show_raw_diagnostics(self) -> None:
@@ -4147,7 +4315,7 @@ def main() -> None:
     if sys.platform == "win32":
         with suppress(OSError):
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(  # type: ignore[attr-defined]
-                "SecondMind.SecondMind.0.4"
+                APP_USER_MODEL_ID
             )
     QGuiApplication.setHighDpiScaleFactorRoundingPolicy(
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough

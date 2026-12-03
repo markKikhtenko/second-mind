@@ -13,3 +13,43 @@ def test_installer_upgrade_test_never_uses_real_local_appdata() -> None:
     assert 'Start-Core $UpgradeData $CurrentVersion' in script
     assert "SECOND_MIND_DATA_DIR" in script
     assert "Remove-Item -LiteralPath $ResolvedTestRoot -Recurse -Force" in script
+
+
+def test_in_place_update_preserves_shortcuts_and_autostart() -> None:
+    root = Path(__file__).parents[1]
+    installer = (root / "packaging" / "second-mind.iss").read_text(encoding="utf-8")
+    updater = (root / "src" / "second_mind" / "updater.py").read_text(encoding="utf-8")
+
+    assert "Check: ShouldCreateApplicationShortcuts" in installer
+    assert "Result := (not ExistingInstallation) or IsRepairMode;" in installer
+    assert "Check: ShouldApplyInitialOptions" in installer
+    assert '"/TASKS=",' in updater
+
+
+def test_frozen_core_bundles_proxy_and_tls_dependencies() -> None:
+    build = (Path(__file__).parents[1] / "packaging" / "build.ps1").read_text(
+        encoding="utf-8"
+    )
+
+    assert "--hidden-import aiohttp_socks" in build
+    assert "--hidden-import python_socks" in build
+    assert "--collect-data certifi" in build
+
+
+def test_frozen_core_bundles_locked_pyav_and_ffmpeg_runtime() -> None:
+    root = Path(__file__).parents[1]
+    build = (root / "packaging" / "build.ps1").read_text(encoding="utf-8")
+    lock = (root / "requirements-audio.lock").read_text(encoding="utf-8")
+
+    assert "--collect-all av" in build
+    assert "--copy-metadata faster-whisper" in build
+    assert "--collect-data faster_whisper" in build
+    assert "verify_audio_runtime.py" in build
+    assert "faster-whisper==1.2.1" in lock
+    assert "av==18.1.1" in lock
+    packaged_test = (root / "packaging" / "test_packaged_audio.ps1").read_text(
+        encoding="utf-8"
+    )
+    assert '@("ogg", "wav", "mp3")' in packaged_test
+    assert 'whisper_model = "small"' in packaged_test
+    assert "/speech/transcribe" in packaged_test

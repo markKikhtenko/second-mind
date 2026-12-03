@@ -4,7 +4,7 @@
 
 [English documentation](README.en.md) · [Архитектура](docs/architecture.md) · [Хранилище](docs/storage.md) · [Roadmap](ROADMAP.md) · [Безопасность](SECURITY.md)
 
-> Актуальная версия: **0.4.2**. Релиз добавляет детерминированное вычисление дат, управляемый прогрев GPT-OSS, раздельные метрики загрузки и инференса, компактный контекст и согласованные модальные окна.
+> Актуальная версия: **0.4.5**. Релиз добавляет надёжные Telegram inbox/outbox, сетевые повторы 2/4/8 секунд, безопасный HTML, HTTP/SOCKS5-прокси, совместимый аудиодекодер Whisper и обновление без пересоздания пользовательских ярлыков.
 
 ## Интерфейс
 
@@ -16,6 +16,8 @@
 | ![Skills — тёмная тема](docs/screenshots/skills-dark.png) | ![Skills — светлая тема](docs/screenshots/skills-light.png) |
 | ![Agent Playground — тёмная тема](docs/screenshots/playground-dark.png) | ![Agent Playground — светлая тема](docs/screenshots/playground-light.png) |
 | ![Хранилище — тёмная тема](docs/screenshots/storage-dark.png) | ![Хранилище — светлая тема](docs/screenshots/storage-light.png) |
+| ![Telegram — тёмная тема](docs/screenshots/telegram-dark.png) | ![Telegram — светлая тема](docs/screenshots/telegram-light.png) |
+| ![Настройки Telegram — тёмная тема](docs/screenshots/telegram-settings-dark.png) | ![Настройки Telegram — светлая тема](docs/screenshots/telegram-settings-light.png) |
 
 Светлая, тёмная и системная темы используют общие токены цвета, типографики, размеров, отступов и скруглений. SVG-иконки, собственный знак Second Mind и High DPI-настройки одинаково применяются в приложении, трее, установщике и ярлыках Windows.
 
@@ -36,16 +38,20 @@
 - Получение моделей по введённому, ещё не сохранённому адресу LM Studio/Bionic, отдельная проверка подключения, фактические model ID и статусы, автопрогрев с выключателем и Reasoning Effort для GPT-OSS.
 - SQLite WAL, миграции, FTS5, дедупликация и локальные вложения.
 - Storage Manager: метрики, `integrity_check`, безопасный `VACUUM`, очистка временных файлов, экспорт, перенос хранилища, резервные копии и восстановление.
-- Telegram allowlist, long polling, персистентный inbox и защита от повторной обработки.
+- Telegram allowlist и личные чаты, long polling, системные команды без LLM, индикация обработки, безопасный HTML из Markdown и диалоги с `/new`/`/cancel`.
+- Персистентные Telegram inbox/outbox в SQLite: обработка отделена от доставки, временные сетевые ошибки используют ограниченный exponential backoff с jitter/RetryAfter, а готовый ответ повторяется из GUI без нового инференса.
+- Метаданные и вложения Telegram скачиваются с verified TLS и повторами 2/4/8 секунд; незавершённое скачивание сохраняется в inbox и возобновляется после восстановления сети или перезапуска Core.
+- Отдельный прямой, HTTP- или SOCKS5-режим Telegram; логин и пароль прокси хранятся в Windows Credential Manager, а локальные LM Studio/MCP-запросы через него не проходят.
+- Speech runtime закреплён на `faster-whisper 1.2.1 + PyAV 18.1.1`; версии PyAV/FFmpeg видны в диагностике, а установщик содержит FFmpeg DLL и Silero VAD.
 - MCP-инструменты для задач, памяти, заметок, проектов, напоминаний и документов.
 - Секреты в Windows Credential Manager; открытые экспорт и backup не содержат токены.
 - Подписанные обновления с SHA-256, Ed25519, backup, health-check и автоматическим откатом.
 
 ## Установка Windows
 
-Скачайте `Second-Mind-Setup-0.4.4.exe` из [GitHub Releases](https://github.com/markKikhtenko/second-mind/releases). Python и командная строка не нужны: установщик включает Core, Desktop, MCP, updater, библиотеку Skills и runtime-зависимости.
+Скачайте `Second-Mind-Setup-0.4.5.exe` из [GitHub Releases](https://github.com/markKikhtenko/second-mind/releases). Python и командная строка не нужны: установщик включает Core, Desktop, MCP, updater, библиотеку Skills, HTTP/TLS/SOCKS runtime и остальные зависимости.
 
-Установщик создаёт ярлык в меню «Пуск», предлагает ярлык рабочего стола и автозапуск Core. Программа устанавливается для текущего пользователя, а данные находятся отдельно в `%LOCALAPPDATA%\Second Mind\Second Mind`, поэтому обычная переустановка или удаление приложения их не стирает.
+Установщик создаёт ярлык в меню «Пуск», предлагает ярлык рабочего стола и автозапуск Core. При обновлении существующие ярлыки и автозапуск не пересоздаются и не меняются; удалённый пользователем ярлык не возвращается. Программа устанавливается для текущего пользователя, а данные находятся отдельно в `%LOCALAPPDATA%\Second Mind\Second Mind`, поэтому обычная переустановка или удаление приложения их не стирает.
 
 ## Хранилище и резервные копии
 
@@ -76,7 +82,7 @@ GUI запускает Core отдельным фоновым процессом
 
 1. В LM Studio включите Local Server на `http://127.0.0.1:1234` и загрузите модель с tool-use.
 2. Запустите `second-mind-desktop` и пройдите мастер.
-3. Для Telegram укажите token BotFather и собственный числовой User ID; пустой allowlist блокирует запуск бота.
+3. Для Telegram укажите token BotFather и собственный числовой User ID; пустой allowlist блокирует запуск бота. При необходимости выберите отдельный HTTP/SOCKS5-прокси и проверьте соединение прямо в настройках.
 4. Выберите Whisper-модель и вычислительное устройство. Загрузка выполняется только после явного действия.
 5. Проверьте реальные статусы на странице «Обзор».
 6. В разделах «Агенты» и «Skills» назначьте только необходимые инструменты и навыки. Для безопасной проверки используйте Agent Playground в режиме Dry Run.
@@ -97,7 +103,7 @@ GUI запускает Core отдельным фоновым процессом
 
 MCP использует тот же Tool Registry, строгие схемы и backend-политики, что Desktop и Telegram. Second Mind не вызывает недокументированные API Bionic: совместимость обеспечивается стандартными `SKILL.md`, OpenAI-compatible tool calling LM Studio Runtime и собственным stdio MCP-сервером.
 
-## Границы v0.4.1
+## Границы v0.4.5
 
 Поиск памяти и документов использует существующие SQLite FTS5 и дедупликацию. Векторное хранилище, embeddings, полноценный RAG, облачные LLM, внешние календари, автономное управление компьютером и сторонние агентные фреймворки намеренно не входят в этот релиз.
 

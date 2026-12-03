@@ -1,0 +1,4 @@
+# Audio runtime lock for the optional ``speech`` extra.
+# Keep this file aligned with pyproject.toml and release CI.
+faster-whisper==1.2.1
+av==18.1.1

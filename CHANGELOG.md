@@ -4,6 +4,40 @@ All notable changes follow Keep a Changelog. Versions use Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.4.5] - 2026-12-03
+
+### Added
+
+- Durable SQLite Telegram outbox, per-attempt history, restart recovery, bounded exponential backoff with jitter, `RetryAfter` support and manual retry/cancel controls that never repeat inference.
+- Safe Markdown-to-Telegram-HTML rendering for emphasis, lists, links, quotes and code, tag-safe message splitting and plain-text fallback.
+- `/start`, `/help`, `/status`, `/cancel` and `/new` commands without mandatory LLM calls, command registration and a maintained typing indicator.
+- Direct, HTTP and SOCKS5 Telegram connection modes with GUI testing; proxy credentials live in Windows Credential Manager.
+- Real Telegram monitoring for polling, API connection, message counts, delivery queue, attempts, failures and network errors.
+- Runtime dependency diagnostics and explicit packaged SOCKS/TLS dependencies.
+- Audio runtime diagnostics for faster-whisper, PyAV and bundled FFmpeg libraries, plus real Russian OGG/Opus, WAV and MP3 fixtures.
+
+### Changed
+
+- Incoming processing and outgoing delivery now have independent persisted states. A completed tool mutation remains completed when Telegram delivery fails.
+- Telegram attachment metadata/download uses verified TLS, bounded DNS caching, explicit session/connector limits and exact 2/4/8-second retries; interrupted downloads remain durable and resume without repeating inference.
+- Telegram is private-chat-only in addition to the existing User ID allowlist, and user-facing failures no longer expose Python exceptions.
+- Telegram conversations have a persistent current dialog id; `/new` changes only conversational history and preserves shared memory/tasks.
+- The detached updater passes an empty installer task set. Inno Setup skips application shortcuts and autostart entries on an existing installation unless explicit repair mode is requested.
+
+### Fixed
+
+- Markdown markers such as `**bold**` are no longer displayed literally in Telegram.
+- Temporary `api.telegram.org` connection failures no longer discard a generated response or make the incoming update eligible for repeated agent actions.
+- SOCKS5 support, CA certificates and dynamically imported proxy modules are included in frozen Core/MCP builds; installed operation does not rely on `requests`, system Python or global packages.
+- Desktop and Start menu shortcut filesystem objects are not deleted or recreated during normal updates, and manually removed shortcuts are not restored.
+- `faster-whisper 1.2.1` is locked to the compatible, non-yanked `PyAV 18.1.1`; PyInstaller now includes its FFmpeg DLLs, package metadata and Silero VAD ONNX asset.
+
+### Testing
+
+- Added formatting, escaping, long-message, code-block, outbox recovery, duplicate-update, proxy credential, private-chat, system-command, delivery and installer-policy regressions.
+- Added live Bot API metadata/download diagnostics, exact network-delay tests, three-format decoder tests and packaged-Core Russian transcription tests.
+- Mock tests remain separate from real Telegram/Bionic checks; limitations are recorded in `docs/testing/v0.4.5.md`.
+
 ## [0.4.4] - 2026-12-03
 
 ### Fixed

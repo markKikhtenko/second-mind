@@ -6,6 +6,7 @@ import gc
 import hashlib
 import inspect
 import json
+import logging
 import mimetypes
 import re
 import shutil
@@ -32,9 +33,12 @@ from .repositories import (
     ReminderRepository,
     TaskRepository,
 )
+from .runtime_info import audio_runtime_info
 from .schemas import ChatResponse, MemoryCreate, TaskCreate, ToolEvent
 from .storage import StorageManager
 from .tools import SystemTools, ToolContext
+
+logger = logging.getLogger(__name__)
 
 
 class ChatService:
@@ -61,6 +65,7 @@ class ChatService:
         self.clock = lambda: datetime.now().astimezone()
         self._llm_lock = asyncio.Lock()
         self._running: dict[str, asyncio.Task[Any]] = {}
+        self._run_conversations: dict[str, str] = {}
 
     async def _command(
         self, text: str, transport: str, conversation_id: str
@@ -176,6 +181,7 @@ class ChatService:
         current_task = asyncio.current_task()
         if current_task:
             self._running[run_id] = current_task
+            self._run_conversations[run_id] = conversation_id
         try:
             async with asyncio.timeout(float(agent["timeout_seconds"])):
                 await trace.add("queued", "Ожидание последовательной очереди LM Studio")
@@ -407,6 +413,7 @@ class ChatService:
             raise
         finally:
             self._running.pop(run_id, None)
+            self._run_conversations.pop(run_id, None)
 
     async def _complete(
         self, messages: list[dict[str, Any]], schemas: list[dict[str, Any]], agent: dict[str, Any]
@@ -642,6 +649,13 @@ class ChatService:
         task.cancel()
         return True
 
+    def cancel_conversation(self, conversation_id: str) -> bool:
+        cancelled = False
+        for run_id, active_conversation in list(self._run_conversations.items()):
+            if active_conversation == conversation_id:
+                cancelled = self.cancel(run_id) or cancelled
+        return cancelled
+
     def status(self) -> dict[str, Any]:
         return {
             "running": list(self._running),
@@ -662,6 +676,13 @@ class SpeechService:
             return
         self._loading = True
         self._error = None
+        logger.info(
+            "speech_model stage=load status=started model=%s device=%s compute_type=%s runtime=%s",
+            self.settings.whisper_model,
+            self.settings.whisper_device,
+            self.settings.whisper_compute_type,
+            audio_runtime_info(),
+        )
         try:
             from faster_whisper import WhisperModel
 
@@ -671,14 +692,29 @@ class SpeechService:
                 device=self.settings.whisper_device,
                 compute_type=self.settings.whisper_compute_type,
             )
+            logger.info(
+                "speech_model stage=load status=succeeded model=%s device=%s",
+                self.settings.whisper_model,
+                self.settings.whisper_device,
+            )
         except Exception as exc:
             self._error = str(exc)
+            logger.error(
+                "speech_model stage=load status=failed error_type=%s error=%s",
+                type(exc).__name__,
+                str(exc)[:2000],
+            )
             raise
         finally:
             self._loading = False
 
     async def transcribe(self, path: Path) -> dict[str, Any]:
         await self.load()
+        logger.info(
+            "speech_audio stage=transcribe status=started format=%s size_bytes=%d",
+            path.suffix.casefold(),
+            path.stat().st_size,
+        )
 
         def run() -> dict[str, Any]:
             segments, info = self._model.transcribe(
@@ -694,7 +730,23 @@ class SpeechService:
                 "language_probability": info.language_probability,
             }
 
-        return await asyncio.to_thread(run)
+        try:
+            result = await asyncio.to_thread(run)
+        except Exception as exc:
+            self._error = str(exc)
+            logger.error(
+                "speech_audio stage=transcribe status=failed format=%s error_type=%s error=%s",
+                path.suffix.casefold(),
+                type(exc).__name__,
+                str(exc)[:2000],
+            )
+            raise
+        logger.info(
+            "speech_audio stage=transcribe status=succeeded format=%s language=%s",
+            path.suffix.casefold(),
+            result.get("language"),
+        )
+        return result
 
     async def unload(self) -> None:
         self._model = None
@@ -708,6 +760,7 @@ class SpeechService:
             "device": self.settings.whisper_device,
             "language": self.settings.whisper_language or "auto",
             "error": self._error,
+            "runtime": audio_runtime_info(),
         }
 
 

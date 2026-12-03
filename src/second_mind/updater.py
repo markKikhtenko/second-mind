@@ -191,6 +191,7 @@ class UpdateTransaction:
             "/SUPPRESSMSGBOXES",
             "/NORESTART",
             "/CLOSEAPPLICATIONS",
+            "/TASKS=",
             f"/DIR={self.install_dir}",
         ]
         result = subprocess.run(command, timeout=900, check=False)

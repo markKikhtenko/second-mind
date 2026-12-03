@@ -32,7 +32,7 @@ async def test_v030_database_upgrades_without_losing_user_data(tmp_path: Path) -
     task = await database.fetch_one("SELECT * FROM tasks WHERE id='old-task'")
     versions = await database.fetch_all("SELECT version FROM schema_migrations ORDER BY version")
     assert task and task["title"] == "Данные v0.3"
-    assert [row["version"] for row in versions] == [1, 2, 3]
+    assert [row["version"] for row in versions] == [1, 2, 3, 4]
     assert task["due_date"] is None
     assert len(await engine.list_agents()) == 6
     assert len(await engine.list_skills()) == 19

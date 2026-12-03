@@ -4,9 +4,9 @@ Second Mind is a local-first personal AI assistant for Windows. It combines an i
 
 [Русская документация](README.md) · [Architecture](docs/architecture.md) · [Storage](docs/storage.md) · [Roadmap](ROADMAP.md) · [Security](SECURITY.md)
 
-## Version 0.4.2
+## Version 0.4.5
 
-Version 0.4.2 adds deterministic backend date resolution, controllable GPT-OSS warmup, separate model-load/inference/tool metrics, smaller routine contexts and consistently themed localized dialogs.
+Version 0.4.5 adds durable Telegram inbox/outbox recovery, 2/4/8-second network retries, safe Telegram HTML rendering, HTTP/SOCKS5 proxy settings, a compatible Whisper/PyAV runtime and in-place updates that preserve user shortcuts and autostart state.
 
 | Dark | Light |
 | --- | --- |
@@ -14,6 +14,8 @@ Version 0.4.2 adds deterministic backend date resolution, controllable GPT-OSS w
 | ![Storage in dark theme](docs/screenshots/storage-dark.png) | ![Storage in light theme](docs/screenshots/storage-light.png) |
 | ![Agents in dark theme](docs/screenshots/agents-dark.png) | ![Agents in light theme](docs/screenshots/agents-light.png) |
 | ![Skills in dark theme](docs/screenshots/skills-dark.png) | ![Skills in light theme](docs/screenshots/skills-light.png) |
+| ![Telegram in dark theme](docs/screenshots/telegram-dark.png) | ![Telegram in light theme](docs/screenshots/telegram-light.png) |
+| ![Telegram settings in dark theme](docs/screenshots/telegram-settings-dark.png) | ![Telegram settings in light theme](docs/screenshots/telegram-settings-light.png) |
 
 ## Highlights
 
@@ -35,7 +37,7 @@ Version 0.4.2 adds deterministic backend date resolution, controllable GPT-OSS w
 
 ## Windows installation
 
-Download `Second-Mind-Setup-0.4.4.exe` from [GitHub Releases](https://github.com/markKikhtenko/second-mind/releases). Python is not required. Setup bundles Core, Desktop, MCP, the Skill library, the detached updater and runtime dependencies, and creates correctly branded Start menu and optional desktop shortcuts.
+Download `Second-Mind-Setup-0.4.5.exe` from [GitHub Releases](https://github.com/markKikhtenko/second-mind/releases). Python is not required. Setup bundles Core, Desktop, MCP, the Skill library, the detached updater and all HTTP, TLS and SOCKS runtime dependencies. Existing shortcuts and autostart state are left untouched during an update.
 
 Program files are installed per user. Data remains under `%LOCALAPPDATA%\Second Mind\Second Mind`, so normal reinstall and uninstall preserve the database, attachments and settings.
 

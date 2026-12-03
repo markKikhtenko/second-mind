@@ -3,6 +3,7 @@ param(
     [Parameter(Mandatory = $true)][string]$CurrentVersion,
     [string]$PreviousInstaller,
     [string]$PreviousVersion,
+    [switch]$TestShortcutIdentity,
     [ValidateRange(1024, 65535)][int]$ApiPort = 8765
 )
 
@@ -22,13 +23,21 @@ $InstallDir = Join-Path $ResolvedTestRoot "application"
 $CoreProcess = $null
 $ApiBaseUrl = "http://127.0.0.1:$ApiPort"
 
-function Install-SecondMind([string]$Installer, [bool]$RequireUpdater) {
+if ($TestShortcutIdentity -and $env:GITHUB_ACTIONS -ne "true") {
+    throw "Shortcut identity testing is restricted to the disposable GitHub Actions runner."
+}
+
+function Install-SecondMind(
+    [string]$Installer,
+    [bool]$RequireUpdater,
+    [string]$Tasks = ""
+) {
     $process = Start-Process -FilePath $Installer -ArgumentList @(
         "/VERYSILENT",
         "/SUPPRESSMSGBOXES",
         "/NORESTART",
         "/CURRENTUSER",
-        "/TASKS=",
+        "/TASKS=$Tasks",
         "/DIR=`"$InstallDir`""
     ) -PassThru -Wait -WindowStyle Hidden
     if ($process.ExitCode -ne 0) {
@@ -159,6 +168,12 @@ try {
     @{ api_port = $ApiPort } | ConvertTo-Json |
         Set-Content -LiteralPath (Join-Path $CleanData "config.json") -Encoding UTF8
     Install-SecondMind $CurrentInstaller $true
+    if ($TestShortcutIdentity) {
+        $CleanShortcut = Join-Path ([Environment]::GetFolderPath("Desktop")) "Second Mind.lnk"
+        if (Test-Path -LiteralPath $CleanShortcut) {
+            throw "Clean install with /TASKS= unexpectedly created a desktop shortcut."
+        }
+    }
     Start-Core $CleanData $CurrentVersion
     $created = Invoke-RestMethod -Method Post -Uri "$ApiBaseUrl/api/tasks" `
         -ContentType "application/json" -Body '{"title":"clean-install-marker"}'
@@ -178,7 +193,25 @@ try {
         New-Item -ItemType Directory -Path $UpgradeData -Force | Out-Null
         @{ api_port = $ApiPort } | ConvertTo-Json |
             Set-Content -LiteralPath (Join-Path $UpgradeData "config.json") -Encoding UTF8
-        Install-SecondMind $PreviousInstaller $false
+        $UpgradeTasks = if ($TestShortcutIdentity) { "desktopicon,autostart" } else { "" }
+        $DesktopShortcut = Join-Path ([Environment]::GetFolderPath("Desktop")) "Second Mind.lnk"
+        if ($TestShortcutIdentity -and (Test-Path -LiteralPath $DesktopShortcut)) {
+            throw "Disposable runner unexpectedly already has the Second Mind desktop shortcut."
+        }
+        Install-SecondMind $PreviousInstaller $false $UpgradeTasks
+        $ShortcutIdentity = $null
+        $ShortcutHash = $null
+        $CustomAutostart = $null
+        if ($TestShortcutIdentity) {
+            if (-not (Test-Path -LiteralPath $DesktopShortcut)) {
+                throw "Initial install did not create the requested desktop shortcut."
+            }
+            $ShortcutIdentity = (fsutil file queryfileid $DesktopShortcut | Out-String).Trim()
+            $ShortcutHash = (Get-FileHash -LiteralPath $DesktopShortcut -Algorithm SHA256).Hash
+            $CustomAutostart = '"C:\custom-user-location\second-mind-core.exe" --preserved'
+            Set-ItemProperty -LiteralPath "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" `
+                -Name "SecondMindCore" -Value $CustomAutostart
+        }
         Start-Core $UpgradeData $PreviousVersion
         Invoke-RestMethod -Method Post -Uri "$ApiBaseUrl/api/tasks" `
             -ContentType "application/json" -Body '{"title":"upgrade-preservation-marker"}' | Out-Null
@@ -191,6 +224,27 @@ try {
         Stop-Core
 
         Install-SecondMind $CurrentInstaller $true
+        if ($TestShortcutIdentity) {
+            if (-not (Test-Path -LiteralPath $DesktopShortcut)) {
+                throw "Upgrade removed the existing desktop shortcut."
+            }
+            $IdentityAfter = (fsutil file queryfileid $DesktopShortcut | Out-String).Trim()
+            $HashAfter = (Get-FileHash -LiteralPath $DesktopShortcut -Algorithm SHA256).Hash
+            if ($IdentityAfter -ne $ShortcutIdentity -or $HashAfter -ne $ShortcutHash) {
+                throw "Upgrade recreated or modified the existing desktop shortcut."
+            }
+            $AutostartAfter = Get-ItemPropertyValue `
+                -LiteralPath "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" `
+                -Name "SecondMindCore"
+            if ($AutostartAfter -ne $CustomAutostart) {
+                throw "Upgrade changed the user-managed autostart value."
+            }
+            Remove-Item -LiteralPath $DesktopShortcut -Force
+            Install-SecondMind $CurrentInstaller $true
+            if (Test-Path -LiteralPath $DesktopShortcut) {
+                throw "In-place update recreated a shortcut removed by the user."
+            }
+        }
         Start-Core $UpgradeData $CurrentVersion
         $tasks = Invoke-RestMethod -Uri "$ApiBaseUrl/api/tasks"
         $settings = Invoke-RestMethod -Uri "$ApiBaseUrl/api/settings"
@@ -214,5 +268,12 @@ try {
     Remove-Item Env:SECOND_MIND_TEST_CORE -ErrorAction SilentlyContinue
     if (Test-Path -LiteralPath $ResolvedTestRoot) {
         Remove-Item -LiteralPath $ResolvedTestRoot -Recurse -Force
+    }
+    if ($TestShortcutIdentity) {
+        $CleanupShortcut = Join-Path ([Environment]::GetFolderPath("Desktop")) "Second Mind.lnk"
+        Remove-Item -LiteralPath $CleanupShortcut -Force -ErrorAction SilentlyContinue
+        Remove-ItemProperty `
+            -LiteralPath "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" `
+            -Name "SecondMindCore" -ErrorAction SilentlyContinue
     }
 }

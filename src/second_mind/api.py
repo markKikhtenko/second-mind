@@ -53,6 +53,12 @@ def public_settings(container: Container) -> dict[str, Any]:
     data.update(
         {
             "telegram_token_configured": bool(container.secrets.get("telegram_bot_token")),
+            "telegram_proxy_username_configured": bool(
+                container.secrets.get("telegram_proxy_username")
+            ),
+            "telegram_proxy_password_configured": bool(
+                container.secrets.get("telegram_proxy_password")
+            ),
             "llm_api_token_configured": bool(container.secrets.get("llm_api_token")),
         }
     )
@@ -96,7 +102,9 @@ def create_app(container: Container | None = None) -> FastAPI:
 
     @router.get("/health")
     async def health() -> dict[str, Any]:
-        llm, inbox = await asyncio.gather(target.llm.health(), target.inbox.counts())
+        llm, inbox, telegram = await asyncio.gather(
+            target.llm.health(), target.inbox.counts(), target.telegram.status_snapshot()
+        )
         llm["warmup"] = target.llm_warmup_status
         task_count = await target.db.fetch_one(
             "SELECT COUNT(*) AS count FROM tasks WHERE status IN ('open','in_progress')"
@@ -125,7 +133,7 @@ def create_app(container: Container | None = None) -> FastAPI:
             ),
             "core": {"available": True, "version": app.version},
             "llm": llm,
-            "telegram": target.telegram.status(),
+            "telegram": telegram,
             "mcp": {"available": True, "tools": len(target.tools.specs)},
             "speech": target.speech.status(),
             "queue": inbox,
@@ -148,8 +156,21 @@ def create_app(container: Container | None = None) -> FastAPI:
     async def patch_settings(patch: SettingsPatch) -> dict[str, Any]:
         changes = patch.model_dump(exclude_unset=True)
         telegram_token = changes.pop("telegram_token", None)
+        telegram_proxy_username = changes.pop("telegram_proxy_username", None)
+        telegram_proxy_password = changes.pop("telegram_proxy_password", None)
         llm_api_token = changes.pop("llm_api_token", None)
         old_autostart = target.settings.autostart_enabled
+        telegram_keys = {
+            "telegram_enabled",
+            "telegram_allowed_user_ids",
+            "telegram_proxy_mode",
+            "telegram_proxy_host",
+            "telegram_proxy_port",
+        }
+        telegram_changed = bool(telegram_keys & changes.keys()) or any(
+            value is not None
+            for value in (telegram_token, telegram_proxy_username, telegram_proxy_password)
+        )
         try:
             candidate = AppSettings.model_validate(
                 target.settings.model_copy(update=changes).model_dump()
@@ -168,10 +189,26 @@ def create_app(container: Container | None = None) -> FastAPI:
                 await target.speech.unload()
             if candidate.autostart_enabled != old_autostart:
                 set_windows_autostart(candidate.autostart_enabled)
-            for key in target.settings.__class__.model_fields:
+            # Proxy fields form one validated unit. Apply address/port before the
+            # non-direct mode because settings use assignment validation.
+            proxy_fields = (
+                ["telegram_proxy_mode", "telegram_proxy_host", "telegram_proxy_port"]
+                if candidate.telegram_proxy_mode == "direct"
+                else ["telegram_proxy_host", "telegram_proxy_port", "telegram_proxy_mode"]
+            )
+            ordered_fields = proxy_fields + [
+                key
+                for key in target.settings.__class__.model_fields
+                if key not in {"telegram_proxy_host", "telegram_proxy_port", "telegram_proxy_mode"}
+            ]
+            for key in ordered_fields:
                 setattr(target.settings, key, getattr(candidate, key))
             if telegram_token is not None:
                 target.secrets.set("telegram_bot_token", telegram_token)
+            if telegram_proxy_username is not None:
+                target.secrets.set("telegram_proxy_username", telegram_proxy_username)
+            if telegram_proxy_password is not None:
+                target.secrets.set("telegram_proxy_password", telegram_proxy_password)
             if llm_api_token is not None:
                 target.secrets.set("llm_api_token", llm_api_token)
             target.save_settings()
@@ -182,6 +219,11 @@ def create_app(container: Container | None = None) -> FastAPI:
                     )
                 else:
                     target.cancel_llm_warmup()
+            if telegram_changed:
+                if candidate.telegram_enabled:
+                    await target.telegram.restart()
+                else:
+                    await target.telegram.stop()
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return public_settings(target)
@@ -403,22 +445,22 @@ def create_app(container: Container | None = None) -> FastAPI:
 
     @router.get("/telegram/status")
     async def telegram_status() -> dict[str, Any]:
-        return target.telegram.status()
+        return await target.telegram.status_snapshot()
 
     @router.post("/telegram/start")
     async def telegram_start() -> dict[str, Any]:
         await target.telegram.start()
-        return target.telegram.status()
+        return await target.telegram.status_snapshot()
 
     @router.post("/telegram/stop")
     async def telegram_stop() -> dict[str, Any]:
         await target.telegram.stop()
-        return target.telegram.status()
+        return await target.telegram.status_snapshot()
 
     @router.post("/telegram/restart")
     async def telegram_restart() -> dict[str, Any]:
         await target.telegram.restart()
-        return target.telegram.status()
+        return await target.telegram.status_snapshot()
 
     @router.post("/telegram/test")
     async def telegram_test() -> dict[str, Any]:
@@ -426,6 +468,31 @@ def create_app(container: Container | None = None) -> FastAPI:
             return await target.telegram.test_connection()
         except Exception as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    @router.get("/telegram/outbox")
+    async def telegram_outbox(
+        limit: int = Query(default=100, ge=1, le=1000),
+    ) -> list[dict[str, Any]]:
+        return await target.telegram_outbox.list(limit)
+
+    @router.get("/telegram/outbox/{outbox_id}")
+    async def telegram_outbox_detail(outbox_id: str) -> dict[str, Any]:
+        item = await target.telegram_outbox.detail(outbox_id)
+        if not item:
+            raise HTTPException(status_code=404, detail="Outbox message not found")
+        return item
+
+    @router.post("/telegram/outbox/{outbox_id}/retry")
+    async def telegram_outbox_retry(outbox_id: str) -> dict[str, Any]:
+        if not await target.telegram.retry_delivery(outbox_id):
+            raise HTTPException(status_code=409, detail="Message is not retryable")
+        return await target.telegram_outbox.get(outbox_id) or {"id": outbox_id}
+
+    @router.post("/telegram/outbox/{outbox_id}/cancel")
+    async def telegram_outbox_cancel(outbox_id: str) -> dict[str, Any]:
+        if not await target.telegram_outbox.cancel(outbox_id):
+            raise HTTPException(status_code=409, detail="Message cannot be cancelled")
+        return await target.telegram_outbox.get(outbox_id) or {"id": outbox_id}
 
     @router.get("/agents")
     async def agents() -> list[dict[str, Any]]:

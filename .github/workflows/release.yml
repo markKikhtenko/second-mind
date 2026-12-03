@@ -33,6 +33,7 @@ jobs:
           python -m venv .venv
           .\.venv\Scripts\python.exe -m pip install --upgrade pip
           .\.venv\Scripts\python.exe -m pip install -e ".[desktop,speech,build,dev]"
+          .\.venv\Scripts\python.exe packaging\verify_audio_runtime.py
           choco install innosetup --yes --no-progress
 
       - name: Verify source
@@ -44,6 +45,10 @@ jobs:
       - name: Build Setup.exe
         shell: pwsh
         run: .\packaging\build.ps1
+
+      - name: Verify packaged audio runtime
+        shell: pwsh
+        run: .\packaging\test_packaged_audio.ps1 -CoreDirectory dist\second-mind-core
 
       - name: Apply Authenticode signature when configured
         if: env.WINDOWS_SIGNING_CERTIFICATE_B64 != ''
@@ -119,7 +124,8 @@ jobs:
           $installer = (Get-ChildItem dist\installer\Second-Mind-Setup-$version.exe -File).FullName
           .\packaging\test_installer.ps1 -CurrentInstaller $installer -CurrentVersion $version `
             -PreviousInstaller "${{ steps.previous.outputs.path }}" `
-            -PreviousVersion "${{ steps.previous.outputs.version }}"
+            -PreviousVersion "${{ steps.previous.outputs.version }}" `
+            -TestShortcutIdentity
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4

@@ -13,7 +13,7 @@ The default data directory is `%LOCALAPPDATA%\Second Mind\Second Mind` and conta
 - `updates` and `update-backups` — secure updater state;
 - `config.json` — non-secret application configuration.
 
-Telegram tokens and other secrets stay in Windows Credential Manager and are never written to backup manifests or JSON exports.
+Telegram tokens, proxy usernames/passwords and other secrets stay in Windows Credential Manager and are never written to backup manifests or JSON exports.
 
 ## Backup
 
@@ -25,7 +25,7 @@ Backups are ZIP archives created from a consistent SQLite snapshot through `sqli
 - custom Skills and built-in Skill overrides;
 - a versioned manifest with creation time and file metadata.
 
-Agent definitions, Skill bindings, tool policies, approvals and execution history live in SQLite and are therefore included in the same transactionally consistent snapshot. Migration 2 upgrades a v0.3 database in place without rewriting existing user tables.
+Agent definitions, Skill bindings, tool policies, approvals, execution history, Telegram inbox/outbox, delivery attempts and dialog ids live in SQLite and are therefore included in the same transactionally consistent snapshot. Migration 4 upgrades existing databases in place without rewriting user records.
 
 Automatic backup can be enabled in Settings. The interval and retention period are configurable; expired archives are pruned after a successful backup.
 

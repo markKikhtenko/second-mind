@@ -143,6 +143,62 @@ def test_llm_settings_apply_immediately_without_resetting_other_settings(
     )
 
 
+def test_telegram_proxy_settings_keep_credentials_out_of_config(container: Container) -> None:
+    with TestClient(create_app(container)) as client:
+        changed = client.patch(
+            "/api/settings",
+            json={
+                "telegram_proxy_mode": "socks5",
+                "telegram_proxy_host": "127.0.0.1",
+                "telegram_proxy_port": 1080,
+                "telegram_proxy_username": "proxy-user",
+                "telegram_proxy_password": "proxy-password",
+            },
+        )
+        direct = client.patch(
+            "/api/settings",
+            json={
+                "telegram_proxy_mode": "direct",
+                "telegram_proxy_host": None,
+                "telegram_proxy_port": None,
+            },
+        )
+
+    assert changed.status_code == 200
+    assert changed.json()["telegram_proxy_mode"] == "socks5"
+    assert changed.json()["telegram_proxy_username_configured"] is True
+    assert changed.json()["telegram_proxy_password_configured"] is True
+    assert direct.status_code == 200
+    assert direct.json()["telegram_proxy_mode"] == "direct"
+    config = container.config_manager.path.read_text(encoding="utf-8")
+    assert "proxy-user" not in config
+    assert "proxy-password" not in config
+
+
+def test_telegram_outbox_api_retries_without_chat_or_llm(container: Container) -> None:
+    async def seed() -> str:
+        await container.db.initialize()
+        item = await container.telegram_outbox.enqueue("42", "42", "ready response")
+        claimed = await container.telegram_outbox.claim_due()
+        assert claimed
+        await container.telegram_outbox.failed(
+            item["id"], "permanent test error", next_attempt_at=None
+        )
+        return str(item["id"])
+
+    outbox_id = asyncio.run(seed())
+    with TestClient(create_app(container)) as client:
+        listed = client.get("/api/telegram/outbox")
+        detail = client.get(f"/api/telegram/outbox/{outbox_id}")
+        retried = client.post(f"/api/telegram/outbox/{outbox_id}/retry")
+
+    assert listed.status_code == 200
+    assert listed.json()[0]["id"] == outbox_id
+    assert detail.json()["delivery_attempts"][0]["status"] == "failed"
+    assert retried.status_code == 200
+    assert retried.json()["status"] == "pending"
+
+
 def test_llm_warmup_and_gpt_oss_settings_are_controllable(container: Container) -> None:
     container.llm.warmup = AsyncMock(
         return_value={

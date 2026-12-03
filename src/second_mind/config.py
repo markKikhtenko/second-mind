@@ -8,7 +8,7 @@ from typing import Any, Literal
 
 import keyring
 from platformdirs import user_data_path
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 APP_NAME = "Second Mind"
 KEYRING_SERVICE = "SecondMind"
@@ -35,6 +35,9 @@ class AppSettings(BaseModel):
     llm_reasoning_effort: Literal["none", "low", "medium", "high"] | None = None
     telegram_allowed_user_ids: list[int] = Field(default_factory=list)
     telegram_enabled: bool = False
+    telegram_proxy_mode: Literal["direct", "http", "socks5"] = "direct"
+    telegram_proxy_host: str | None = Field(default=None, max_length=253)
+    telegram_proxy_port: int | None = Field(default=None, ge=1, le=65535)
     whisper_model: str = "small"
     whisper_device: str = "cpu"
     whisper_compute_type: str = "int8"
@@ -63,6 +66,24 @@ class AppSettings(BaseModel):
         if not value.startswith(("http://127.0.0.1", "http://localhost", "http://[::1]")):
             raise ValueError("External LLM endpoints require an explicit provider adapter and consent")
         return value
+
+    @field_validator("telegram_proxy_host")
+    @classmethod
+    def normalize_proxy_host(cls, value: str | None) -> str | None:
+        value = (value or "").strip()
+        if not value:
+            return None
+        if "://" in value or any(character in value for character in "/?#@"):
+            raise ValueError("Telegram proxy host must not contain a URL or credentials")
+        return value
+
+    @model_validator(mode="after")
+    def validate_telegram_proxy(self) -> AppSettings:
+        if self.telegram_proxy_mode != "direct" and (
+            not self.telegram_proxy_host or not self.telegram_proxy_port
+        ):
+            raise ValueError("Telegram proxy address and port are required")
+        return self
 
     @property
     def database_path(self) -> Path:

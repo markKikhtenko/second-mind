@@ -67,6 +67,19 @@
 - [x] Idempotent task updates and verified tool-result final responses
 - [x] Themed modal dialogs with localized standard buttons
 
+## 0.4.5 — Telegram and update reliability
+
+- [x] Durable Telegram outbox with independent processing/delivery state
+- [x] Safe Telegram HTML formatting and long-response splitting
+- [x] Durable Telegram attachment recovery with verified TLS and 2/4/8-second retries
+- [x] Locked and packaged Faster Whisper/PyAV/FFmpeg runtime with real audio regressions
+- [x] Bounded retry, RetryAfter, restart recovery and no-inference manual redelivery
+- [x] HTTP/SOCKS5 settings with Credential Manager authentication
+- [x] System commands, typing state, private-chat policy and persistent dialog reset
+- [x] Real gateway metrics and outbox inspection in Desktop
+- [x] Frozen proxy/TLS runtime audit and dependency diagnostics
+- [x] Shortcut/autostart preservation across installer and detached-updater upgrades
+
 ## 0.5 — Retrieval and knowledge
 
 - [ ] Local embedding adapter and hybrid semantic/lexical ranking
