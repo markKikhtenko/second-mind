@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (  # noqa: E402
     QApplication,
     QDialog,
     QDialogButtonBox,
+    QMessageBox,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -29,6 +30,7 @@ from second_mind.desktop import (  # noqa: E402
     ThemeManager,
     local_due,
 )
+from second_mind.ui_theme import LIGHT  # noqa: E402
 
 
 class FakeClient:
@@ -237,6 +239,15 @@ def test_light_dialog_uses_theme_and_localized_standard_buttons() -> None:
     assert buttons.button(QDialogButtonBox.StandardButton.No).text() == "Нет"
     assert buttons.button(QDialogButtonBox.StandardButton.Close).text() == "Закрыть"
     dialog.close()
+
+    message = QMessageBox(QMessageBox.Icon.Warning, "Second Mind", "Ошибка проверки")
+    message.setStandardButtons(QMessageBox.StandardButton.Ok)
+    message.show()
+    app.processEvents()
+    assert LIGHT.surface in message.styleSheet()
+    assert LIGHT.text in message.styleSheet()
+    assert message.button(QMessageBox.StandardButton.Ok).text() == "ОК"
+    message.close()
 
 
 def test_all_desktop_pages_construct_and_themes_apply() -> None:

@@ -7,14 +7,20 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
+import httpx
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from second_mind import updates
-from second_mind.config import DEFAULT_UPDATE_REPOSITORY, ConfigManager
+from second_mind.config import DEFAULT_UPDATE_REPOSITORY, AppSettings, ConfigManager
 from second_mind.updater import UpdateTransaction
-from second_mind.updates import UpdateError, verify_download_metadata, verify_signed_manifest
+from second_mind.updates import (
+    UpdateError,
+    UpdateService,
+    verify_download_metadata,
+    verify_signed_manifest,
+)
 
 
 def test_v01_config_migrates_to_default_release_channel(tmp_path: Path) -> None:
@@ -87,6 +93,97 @@ def test_signed_manifest_rejects_tampering(
     installer.write_bytes(b"tampered installer")
     with pytest.raises(UpdateError, match="changed"):
         verify_download_metadata(installer, metadata)
+
+
+@pytest.mark.asyncio
+async def test_update_check_avoids_rate_limited_github_api(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    private_key = Ed25519PrivateKey.generate()
+    monkeypatch.setattr(
+        updates,
+        "UPDATE_PUBLIC_KEY_PEM",
+        private_key.public_key().public_bytes(
+            serialization.Encoding.PEM,
+            serialization.PublicFormat.SubjectPublicKeyInfo,
+        ),
+    )
+    installer_name = "Second-Mind-Setup-0.4.2.exe"
+    installer_bytes = b"verified production installer"
+    import hashlib
+
+    digest = hashlib.sha256(installer_bytes).hexdigest()
+    manifest_bytes = (
+        json.dumps(
+            {
+                "schema_version": 1,
+                "repository": "owner/repository",
+                "tag": "v0.4.2",
+                "version": "0.4.2",
+                "installer": {
+                    "name": installer_name,
+                    "size": len(installer_bytes),
+                    "sha256": digest,
+                },
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        + "\n"
+    ).encode()
+    signature_bytes = base64.b64encode(private_key.sign(manifest_bytes)) + b"\n"
+    requested_paths: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requested_paths.append(request.url.path)
+        if request.url.path == "/owner/repository/releases/latest":
+            return httpx.Response(
+                302,
+                headers={"Location": "/owner/repository/releases/tag/v0.4.2"},
+            )
+        if request.url.path == "/owner/repository/releases/tag/v0.4.2":
+            return httpx.Response(200, text="release")
+        if request.url.path.endswith("/second-mind-release.json"):
+            return httpx.Response(200, content=manifest_bytes)
+        if request.url.path.endswith("/second-mind-release.json.sig"):
+            return httpx.Response(200, content=signature_bytes)
+        if request.url.path.endswith(f"/{installer_name}") and request.method == "HEAD":
+            return httpx.Response(
+                200, headers={"Content-Length": str(len(installer_bytes))}
+            )
+        if request.url.path == "/owner/repository/releases.atom":
+            return httpx.Response(
+                200,
+                content=(
+                    '<?xml version="1.0" encoding="UTF-8"?>'
+                    '<feed xmlns="http://www.w3.org/2005/Atom">'
+                    '<entry><updated>2026-12-03T07:27:52Z</updated>'
+                    '<link rel="alternate" href="https://github.com/owner/repository/releases/tag/v0.4.2"/>'
+                    '<title>Second Mind v0.4.2</title>'
+                    '<content type="html">&lt;p&gt;Исправления&lt;/p&gt;'
+                    '&lt;ul&gt;&lt;li&gt;Надёжный updater&lt;/li&gt;&lt;/ul&gt;</content>'
+                    "</entry></feed>"
+                ).encode(),
+            )
+        return httpx.Response(404)
+
+    service = UpdateService(
+        AppSettings(data_dir=tmp_path, update_repository="owner/repository"),
+        "0.4.1",
+        transport=httpx.MockTransport(handler),
+    )
+
+    result = await service.check()
+
+    assert result["latest_version"] == "0.4.2"
+    assert result["available"] is True
+    assert result["authenticity"] == "verified_ed25519_manifest"
+    assert result["asset"]["sha256"] == digest
+    assert result["release_name"] == "Second Mind v0.4.2"
+    assert result["published_at"] == "2026-12-03T07:27:52Z"
+    assert "Надёжный updater" in result["changelog"]
+    assert all(not path.startswith("/repos/") for path in requested_paths)
+    assert "/owner/repository/releases/latest" in requested_paths
 
 
 def test_failed_update_restores_application_and_database(

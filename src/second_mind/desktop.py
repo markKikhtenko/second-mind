@@ -198,8 +198,7 @@ class ThemeManager(QObject):
             self._localize_dialog(watched)
         return super().eventFilter(watched, event)
 
-    @staticmethod
-    def _localize_dialog(dialog: QDialog) -> None:
+    def _localize_dialog(self, dialog: QDialog) -> None:
         labels = {
             QDialogButtonBox.StandardButton.Yes: "Да",
             QDialogButtonBox.StandardButton.No: "Нет",
@@ -214,6 +213,29 @@ class ThemeManager(QObject):
                 if text:
                     button.setText(text)
         if isinstance(dialog, QMessageBox):
+            # A local rule keeps system/native QMessageBox palettes readable even
+            # when Windows reports a dark color scheme while the app uses light.
+            dialog.setStyleSheet(
+                f"""
+                QMessageBox {{
+                    background-color: {self.palette.surface};
+                    color: {self.palette.text};
+                }}
+                QMessageBox QLabel {{
+                    background: transparent;
+                    color: {self.palette.text};
+                }}
+                QMessageBox QPushButton {{
+                    background: {self.palette.accent};
+                    color: white;
+                    border: 1px solid {self.palette.accent};
+                    border-radius: 8px;
+                    min-height: 34px;
+                    padding: 0 13px;
+                    font-weight: 600;
+                }}
+                """
+            )
             for button in dialog.buttons():
                 text = labels.get(dialog.standardButton(button))
                 if text:

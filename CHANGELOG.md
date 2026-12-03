@@ -4,6 +4,14 @@ All notable changes follow Keep a Changelog. Versions use Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-03
+
+### Fixed
+
+- Update discovery no longer calls the unauthenticated, rate-limited GitHub Releases API. It follows GitHub's public latest-release redirect and downloads the Ed25519-signed manifest and signature from deterministic release asset URLs.
+- The updater still verifies repository, tag, version, installer name, size, Ed25519 signature and SHA-256 before download or installation.
+- Warning and error message boxes now receive an explicit theme-local background, foreground and button style, preventing unreadable dark text on a black native dialog; standard buttons remain localized.
+
 ## [0.4.2] - 2026-12-03
 
 ### Added

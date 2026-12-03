@@ -7,8 +7,11 @@ import json
 import re
 from contextlib import suppress
 from datetime import UTC, datetime
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote, unquote
+from xml.etree import ElementTree
 
 import httpx
 from cryptography.exceptions import InvalidSignature
@@ -31,6 +34,27 @@ MCowBQYDK2VwAyEA2C5Ho8IURB9VC8lBawRuNf9+rhdyhGQu1dHnlPvB+vI=
 
 class UpdateError(RuntimeError):
     pass
+
+
+class _ReleaseNotesParser(HTMLParser):
+    """Convert the small trusted-display subset of GitHub release HTML to text."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.parts: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in {"br", "p", "h1", "h2", "h3", "h4", "ul", "ol"}:
+            self.parts.append("\n")
+        elif tag == "li":
+            self.parts.append("\n- ")
+
+    def handle_data(self, data: str) -> None:
+        self.parts.append(data)
+
+    def text(self) -> str:
+        lines = (" ".join(line.split()) for line in "".join(self.parts).splitlines())
+        return "\n".join(line for line in lines if line).strip()
 
 
 def sha256_file(path: Path) -> str:
@@ -84,9 +108,16 @@ def verify_download_metadata(installer: Path, metadata_path: Path) -> dict[str, 
 
 
 class UpdateService:
-    def __init__(self, settings: AppSettings, current_version: str) -> None:
+    def __init__(
+        self,
+        settings: AppSettings,
+        current_version: str,
+        *,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
         self.settings = settings
         self.current_version = current_version
+        self.transport = transport
         self._download_task: asyncio.Task[None] | None = None
         self._state: dict[str, Any] = {
             "phase": "idle",
@@ -122,75 +153,119 @@ class UpdateService:
             raise UpdateError("Release metadata exceeds the safety limit")
         return content
 
+    @staticmethod
+    def _release_notes(
+        atom_bytes: bytes, release_url: str, tag: str
+    ) -> tuple[str, str | None, str]:
+        root = ElementTree.fromstring(atom_bytes)
+        namespace = "{http://www.w3.org/2005/Atom}"
+        for entry in root.findall(f"{namespace}entry"):
+            links = entry.findall(f"{namespace}link")
+            alternate = next(
+                (
+                    str(link.get("href") or "")
+                    for link in links
+                    if link.get("rel") == "alternate"
+                ),
+                "",
+            )
+            if alternate.rstrip("/") != release_url.rstrip("/"):
+                continue
+            content = entry.findtext(f"{namespace}content") or ""
+            parser = _ReleaseNotesParser()
+            parser.feed(content)
+            return (
+                entry.findtext(f"{namespace}title") or tag,
+                entry.findtext(f"{namespace}updated"),
+                parser.text(),
+            )
+        return tag, None, ""
+
     async def check(self) -> dict[str, Any]:
         repository = self._repository()
-        url = f"https://api.github.com/repos/{repository}/releases/latest"
+        url = f"https://github.com/{repository}/releases/latest"
         headers = {
-            "Accept": "application/vnd.github+json",
+            "Accept": "text/html,application/xhtml+xml",
             "User-Agent": f"Second-Mind/{self.current_version}",
         }
         try:
             async with httpx.AsyncClient(
-                timeout=20, follow_redirects=True, headers=headers
+                timeout=20,
+                follow_redirects=True,
+                headers=headers,
+                transport=self.transport,
             ) as client:
                 response = await client.get(url)
                 response.raise_for_status()
-                release = response.json()
-                assets = {
-                    str(asset.get("name")): asset
-                    for asset in release.get("assets", [])
-                    if asset.get("name") and asset.get("browser_download_url")
-                }
-                manifest_asset = assets.get(MANIFEST_NAME)
-                signature_asset = assets.get(SIGNATURE_NAME)
-                if not manifest_asset or not signature_asset:
-                    raise UpdateError("Release does not contain signed update metadata")
+                final_url = response.url
+                release_prefix = f"/{repository}/releases/tag/"
+                if (
+                    final_url.scheme != "https"
+                    or final_url.host.casefold() != "github.com"
+                    or not final_url.path.casefold().startswith(release_prefix.casefold())
+                ):
+                    raise UpdateError("GitHub latest release redirect is invalid")
+                tag = unquote(final_url.path[len(release_prefix) :]).strip("/")
+                if not tag or "/" in tag or "\\" in tag:
+                    raise UpdateError("GitHub latest release tag is invalid")
+                release_assets_url = (
+                    f"https://github.com/{repository}/releases/download/{quote(tag, safe='')}"
+                )
                 manifest_bytes, signature_bytes = await asyncio.gather(
                     self._small_download(
-                        client, str(manifest_asset["browser_download_url"])
+                        client, f"{release_assets_url}/{MANIFEST_NAME}"
                     ),
                     self._small_download(
-                        client, str(signature_asset["browser_download_url"])
+                        client, f"{release_assets_url}/{SIGNATURE_NAME}"
                     ),
                 )
+                manifest = verify_signed_manifest(manifest_bytes, signature_bytes)
+                version_text = tag.lstrip("v")
+                try:
+                    available = Version(version_text) > Version(self.current_version)
+                except InvalidVersion as exc:
+                    raise UpdateError(f"Release tag is not a valid version: {tag}") from exc
+                if manifest.get("repository") != repository or manifest.get("tag") != tag:
+                    raise UpdateError("Signed manifest does not belong to this repository release")
+                if str(manifest.get("version")) != version_text:
+                    raise UpdateError("Signed manifest version does not match the release tag")
+                installer = manifest.get("installer")
+                if not isinstance(installer, dict):
+                    raise UpdateError("Signed manifest does not describe an installer")
+                filename = Path(str(installer.get("name", ""))).name
+                digest = str(installer.get("sha256", "")).casefold()
+                if (
+                    filename != installer.get("name")
+                    or not filename.casefold().endswith(".exe")
+                    or "setup" not in filename.casefold()
+                    or not re.fullmatch(r"[0-9a-f]{64}", digest)
+                ):
+                    raise UpdateError("Signed installer metadata is invalid")
+                signed_size = int(installer.get("size", 0))
+                if signed_size <= 0 or signed_size > MAX_INSTALLER_BYTES:
+                    raise UpdateError("Signed installer size is invalid")
+                asset_url = f"{release_assets_url}/{quote(filename, safe='')}"
+                asset_response = await client.head(asset_url)
+                asset_response.raise_for_status()
+                content_length = asset_response.headers.get("content-length")
+                if content_length and int(content_length) != signed_size:
+                    raise UpdateError("Signed installer size does not match the release asset")
+                release_name, published_at, changelog = tag, None, ""
+                try:
+                    atom_bytes = await self._small_download(
+                        client, f"https://github.com/{repository}/releases.atom"
+                    )
+                    release_name, published_at, changelog = self._release_notes(
+                        atom_bytes, str(final_url), tag
+                    )
+                except (UpdateError, httpx.HTTPError, ElementTree.ParseError):
+                    # Notes are optional presentation data. Signed metadata remains
+                    # the sole authority for the available version and installer.
+                    pass
         except UpdateError:
             raise
         except (httpx.HTTPError, ValueError, TypeError) as exc:
             raise UpdateError(f"Cannot check GitHub Releases: {exc}") from exc
-
-        manifest = verify_signed_manifest(manifest_bytes, signature_bytes)
-        tag = str(release.get("tag_name", ""))
-        version_text = tag.lstrip("v")
-        try:
-            available = Version(version_text) > Version(self.current_version)
-        except InvalidVersion as exc:
-            raise UpdateError(f"Release tag is not a valid version: {tag}") from exc
-        if manifest.get("repository") != repository or manifest.get("tag") != tag:
-            raise UpdateError("Signed manifest does not belong to this repository release")
-        if str(manifest.get("version")) != version_text:
-            raise UpdateError("Signed manifest version does not match the release tag")
-        installer = manifest.get("installer")
-        if not isinstance(installer, dict):
-            raise UpdateError("Signed manifest does not describe an installer")
-        filename = Path(str(installer.get("name", ""))).name
-        digest = str(installer.get("sha256", "")).casefold()
-        if (
-            filename != installer.get("name")
-            or not filename.casefold().endswith(".exe")
-            or "setup" not in filename.casefold()
-            or not re.fullmatch(r"[0-9a-f]{64}", digest)
-        ):
-            raise UpdateError("Signed installer metadata is invalid")
-        asset = assets.get(filename)
-        if not asset:
-            raise UpdateError("The signed installer is missing from the release")
-        signed_size = int(installer.get("size", 0))
-        asset_size = int(asset.get("size", 0))
-        if signed_size <= 0 or signed_size != asset_size or signed_size > MAX_INSTALLER_BYTES:
-            raise UpdateError("Signed installer size does not match the release asset")
-        github_digest = str(asset.get("digest") or "")
-        if github_digest and github_digest.casefold() != f"sha256:{digest}":
-            raise UpdateError("GitHub asset digest conflicts with the signed manifest")
 
         checked_at = datetime.now(UTC).isoformat()
         self._state["last_checked_at"] = checked_at
@@ -200,14 +275,14 @@ class UpdateService:
             "current_version": self.current_version,
             "latest_version": version_text,
             "available": available,
-            "release_name": release.get("name") or tag,
-            "release_url": release.get("html_url"),
-            "published_at": release.get("published_at"),
-            "changelog": str(release.get("body") or "").strip(),
+            "release_name": release_name,
+            "release_url": str(final_url),
+            "published_at": published_at,
+            "changelog": changelog,
             "asset": {
                 "name": filename,
                 "size": signed_size,
-                "url": asset["browser_download_url"],
+                "url": asset_url,
                 "sha256": digest,
             },
             "manifest": base64.b64encode(manifest_bytes).decode("ascii"),
@@ -241,7 +316,9 @@ class UpdateService:
         try:
             async with (
                 httpx.AsyncClient(
-                    timeout=httpx.Timeout(30, read=180), follow_redirects=True
+                    timeout=httpx.Timeout(30, read=180),
+                    follow_redirects=True,
+                    transport=self.transport,
                 ) as client,
                 client.stream("GET", str(asset["url"])) as response,
             ):
