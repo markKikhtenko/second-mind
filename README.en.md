@@ -4,9 +4,9 @@ Second Mind is a local-first personal AI assistant for Windows. It combines an i
 
 [Русская документация](README.md) · [Architecture](docs/architecture.md) · [Storage](docs/storage.md) · [Roadmap](ROADMAP.md) · [Security](SECURITY.md)
 
-## Version 0.4.1
+## Version 0.4.2
 
-Version 0.4.1 stabilizes LM Studio/Bionic settings, human task lookup, date-only deadlines, topic changes, tool-loop result validation, long chat messages, compact traces and isolated installer tests.
+Version 0.4.2 adds deterministic backend date resolution, controllable GPT-OSS warmup, separate model-load/inference/tool metrics, smaller routine contexts and consistently themed localized dialogs.
 
 | Dark | Light |
 | --- | --- |
@@ -26,7 +26,8 @@ Version 0.4.1 stabilizes LM Studio/Bionic settings, human task lookup, date-only
 - Backend-enforced `auto`, `confirm` and `deny` policies, strict schemas, Dry Run, approvals and tool-call history shared by Desktop, Telegram and MCP.
 - Agent Playground and run monitoring without exposing hidden model reasoning.
 - Search, filtering, sorting, record views and CRUD for tasks, memory, projects, documents, inbox and reminders.
-- LM Studio model discovery and connection testing against the unsaved address field, real model IDs/status, and separate LLM/embedding handling.
+- LM Studio model discovery and connection testing against the unsaved address field, real model IDs/load status, optional startup/manual warmup, GPT-OSS Reasoning Effort, and separate LLM/embedding handling.
+- A deterministic Date Resolver handles relative dates, weekdays and calendar boundaries from verbatim model-extracted expressions; the model never owns calendar arithmetic.
 - `search_tasks` resolves human titles before updates; date-only task deadlines never invent a time.
 - SQLite Backup API support that is safe with WAL, scheduled backups, retention, integrity checks, export, restore, optimization, cleanup and staged storage relocation.
 - Windows Credential Manager secrets; plain-text backup and export files never include tokens.
@@ -34,7 +35,7 @@ Version 0.4.1 stabilizes LM Studio/Bionic settings, human task lookup, date-only
 
 ## Windows installation
 
-Download `Second-Mind-Setup-0.4.1.exe` from [GitHub Releases](https://github.com/markKikhtenko/second-mind/releases). Python is not required. Setup bundles Core, Desktop, MCP, the Skill library, the detached updater and runtime dependencies, and creates correctly branded Start menu and optional desktop shortcuts.
+Download `Second-Mind-Setup-0.4.2.exe` from [GitHub Releases](https://github.com/markKikhtenko/second-mind/releases). Python is not required. Setup bundles Core, Desktop, MCP, the Skill library, the detached updater and runtime dependencies, and creates correctly branded Start menu and optional desktop shortcuts.
 
 Program files are installed per user. Data remains under `%LOCALAPPDATA%\Second Mind\Second Mind`, so normal reinstall and uninstall preserve the database, attachments and settings.
 

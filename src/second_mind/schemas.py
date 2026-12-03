@@ -153,6 +153,7 @@ class ChatResponse(BaseModel):
     llm_calls: int = 0
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
+    timings: dict[str, Any] = Field(default_factory=dict)
 
 
 class AgentConfigCreate(BaseModel):
@@ -223,6 +224,8 @@ class PlaygroundRequest(BaseModel):
 class SettingsPatch(BaseModel):
     llm_base_url: str | None = None
     llm_model: str | None = None
+    llm_warmup_on_start: bool | None = None
+    llm_reasoning_effort: Literal["none", "low", "medium", "high"] | None = None
     telegram_enabled: bool | None = None
     telegram_allowed_user_ids: list[int] | None = None
     whisper_model: str | None = None

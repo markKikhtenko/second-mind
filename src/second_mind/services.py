@@ -58,6 +58,7 @@ class ChatService:
         self.engine = engine
         self.settings = settings
         self.context_manager = ContextManager(memories, conversations)
+        self.clock = lambda: datetime.now().astimezone()
         self._llm_lock = asyncio.Lock()
         self._running: dict[str, asyncio.Task[Any]] = {}
 
@@ -112,6 +113,7 @@ class ChatService:
         skill_ids: list[str] | None = None,
     ) -> ChatResponse:
         started = time.perf_counter()
+        reference_datetime = self.clock()
         conversation_id = conversation_id or str(uuid.uuid4())
         await self.conversations.add_message(
             conversation_id, "user", text, transport, external_id=external_id
@@ -132,6 +134,7 @@ class ChatService:
         else:
             skills = await self.engine.select_skills(agent["id"], text)
         selected_skill_ids = [item["id"] for item in skills]
+        selected_tools = await self.engine.select_tools(agent, text)
         model = None if agent["inherit_global_model"] else agent.get("model")
         model = model or self.settings.llm_model
         await self.engine.update_run(
@@ -145,6 +148,7 @@ class ChatService:
             "Формирование ограниченного контекста",
             agent=agent["id"],
             skills=selected_skill_ids,
+            tools=selected_tools,
         )
         messages = await self.context_manager.build(
             text=text,
@@ -162,6 +166,7 @@ class ChatService:
             conversation_id=conversation_id,
             run_id=run_id,
             dry_run=dry_run,
+            reference_datetime=reference_datetime,
         )
         llm_calls = 0
         prompt_tokens = 0
@@ -174,16 +179,30 @@ class ChatService:
         try:
             async with asyncio.timeout(float(agent["timeout_seconds"])):
                 await trace.add("queued", "Ожидание последовательной очереди LM Studio")
+                queue_started = time.perf_counter()
                 async with self._llm_lock:
-                    await trace.add("inference", "Запрос к общей локальной модели")
+                    await trace.add(
+                        "inference",
+                        "Запрос к общей локальной модели",
+                        queue_wait_ms=int((time.perf_counter() - queue_started) * 1000),
+                    )
                     while len(events) <= int(agent["max_tool_calls"]):
-                        result = await self._complete(messages, self.tools.schemas(tuple(agent["tools"])), agent)
+                        result = await self._complete(
+                            messages, self.tools.schemas(tuple(selected_tools)), agent
+                        )
                         llm_calls += 1
                         if not isinstance(result, dict):
                             raise ValueError("Model returned a non-object response")
                         usage = result.pop("_usage", {}) or {}
+                        llm_timing = result.pop("_timing", {}) or {}
                         prompt_tokens += int(usage.get("prompt_tokens") or 0)
                         completion_tokens += int(usage.get("completion_tokens") or 0)
+                        await trace.add(
+                            "llm_completed",
+                            "Ответ локальной модели получен",
+                            call=llm_calls,
+                            **llm_timing,
+                        )
                         await self.engine.update_run(
                             run_id,
                             llm_calls=llm_calls,
@@ -222,6 +241,7 @@ class ChatService:
                             }
                         )
                         await trace.add("tools", "Проверка политик и выполнение инструментов", count=len(tool_calls))
+                        batch_start = len(events)
                         for call in tool_calls:
                             function = call.get("function", {})
                             name = str(function.get("name", ""))
@@ -264,7 +284,16 @@ class ChatService:
                                     "error": "Duplicate successful tool call was not executed again",
                                 }
                             else:
+                                tool_started = time.perf_counter()
                                 tool_result = await self.tools.execute(name, arguments, context)
+                                await trace.add(
+                                    "tool_completed",
+                                    "Инструмент выполнен",
+                                    name=name,
+                                    duration_ms=int((time.perf_counter() - tool_started) * 1000),
+                                    ok=bool(tool_result.get("ok")),
+                                    executed=bool(tool_result.get("executed", True)),
+                                )
                             if (
                                 mutation
                                 and tool_result.get("ok")
@@ -285,6 +314,35 @@ class ChatService:
                                 }
                             )
                             await self.engine.update_run(run_id, tool_calls=len(events))
+                        batch = events[batch_start:]
+                        if len(batch) == 1 and batch[0].name in {
+                            "create_task",
+                            "update_task",
+                            "complete_task",
+                            "create_reminder",
+                        }:
+                            await trace.add(
+                                "completed",
+                                "Итог сформирован из проверенных результатов инструментов",
+                                deterministic=True,
+                            )
+                            answer = "Выполнено:\n" + "\n".join(
+                                f"- {self._event_summary(event)}" for event in batch
+                            )
+                            return await self._finish(
+                                run_id,
+                                conversation_id,
+                                transport,
+                                answer,
+                                agent["id"],
+                                selected_skill_ids,
+                                events,
+                                trace,
+                                started,
+                                llm_calls,
+                                prompt_tokens,
+                                completion_tokens,
+                            )
             answer = "Остановил выполнение: превышен лимит действий или времени."
             await trace.add("limited", answer)
             response = await self._finish(
@@ -364,6 +422,9 @@ class ChatService:
                 "reasoning_effort": agent.get("reasoning_effort"),
                 "timeout_seconds": agent["timeout_seconds"],
             }
+            kwargs["reasoning_effort"] = (
+                agent.get("reasoning_effort") or self.settings.llm_reasoning_effort
+            )
         last_error: Exception | None = None
         for attempt in range(2):
             try:
@@ -400,12 +461,19 @@ class ChatService:
         answer = self._validated_answer(answer, events)
         await self.conversations.add_message(conversation_id, "assistant", answer, transport)
         duration = int((time.perf_counter() - started) * 1000)
+        timings = self._timing_summary(trace.items, duration)
         await self.logs.add(
             agent_id,
             "chat",
             status,
             duration,
-            {"tools": len(events), "llm_calls": llm_calls, "run_id": run_id, "skills": skills},
+            {
+                "tools": len(events),
+                "llm_calls": llm_calls,
+                "run_id": run_id,
+                "skills": skills,
+                "timings": timings,
+            },
         )
         await self.engine.update_run(
             run_id,
@@ -431,11 +499,17 @@ class ChatService:
             llm_calls=llm_calls,
             prompt_tokens=prompt_tokens or None,
             completion_tokens=completion_tokens or None,
+            timings=timings,
         )
 
     @staticmethod
     def _event_summary(event: ToolEvent) -> str:
         result = event.result
+        if result.get("unchanged"):
+            task = result.get("task") or {}
+            deadline = task.get("due_date") or task.get("due_at")
+            suffix = f" ({deadline})" if deadline else ""
+            return f"Задача уже имеет требуемый срок{suffix}; изменение не выполнялось."
         if result.get("dry_run"):
             return f"{event.name}: аргументы проверены в Dry Run, данные не изменены."
         values = {
@@ -452,8 +526,53 @@ class ChatService:
         if isinstance(entity, dict):
             value = entity.get("title") or entity.get("content") or entity.get("text")
             if value:
-                return f"{label}: «{value}»."
+                deadline = entity.get("due_date") or entity.get("due_at")
+                suffix = f", срок {deadline}" if deadline else ""
+                return f"{label}: «{value}»{suffix}."
         return f"{label}: выполнено."
+
+    @staticmethod
+    def _timing_summary(trace: list[dict[str, Any]], total_ms: int) -> dict[str, Any]:
+        summary: dict[str, Any] = {
+            "total_ms": total_ms,
+            "queue_ms": 0,
+            "model_resolution_ms": 0,
+            "model_load_ms": 0,
+            "runtime_load_ms": 0,
+            "inference_ms": 0,
+            "tools_ms": 0,
+        }
+        calls: list[dict[str, Any]] = []
+        for item in trace:
+            details = item.get("details") or {}
+            if item.get("stage") == "inference":
+                summary["queue_ms"] += int(details.get("queue_wait_ms") or 0)
+            elif item.get("stage") == "llm_completed":
+                timing = {
+                    key: details.get(key)
+                    for key in (
+                        "call",
+                        "model",
+                        "model_resolution_ms",
+                        "model_load_ms",
+                        "runtime_load_ms",
+                        "inference_ms",
+                        "model_was_loaded",
+                    )
+                    if key in details
+                }
+                calls.append(timing)
+                for key in (
+                    "model_resolution_ms",
+                    "model_load_ms",
+                    "runtime_load_ms",
+                    "inference_ms",
+                ):
+                    summary[key] += int(details.get(key) or 0)
+            elif item.get("stage") == "tool_completed":
+                summary["tools_ms"] += int(details.get("duration_ms") or 0)
+        summary["llm_calls"] = calls
+        return summary
 
     def _validated_answer(self, answer: str, events: list[ToolEvent]) -> str:
         if not events:

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 import pytest
@@ -72,13 +72,21 @@ async def test_chat_suppresses_duplicate_successful_mutation(container: Containe
                     "name": "create_task",
                     "arguments": json.dumps({"title": "Проверить сеть"}),
                 },
-            }
+            },
+            {
+                "id": "task-call-duplicate",
+                "type": "function",
+                "function": {
+                    "name": "create_task",
+                    "arguments": json.dumps({"title": "Проверить сеть"}),
+                },
+            },
         ],
     }
 
     class RepeatingLLM:
         def __init__(self) -> None:
-            self.responses = [repeated, repeated, {"content": "Всё выполнено.", "tool_calls": []}]
+            self.responses = [repeated, {"content": "Всё выполнено.", "tool_calls": []}]
             self.calls = 0
 
         async def complete(
@@ -278,6 +286,146 @@ async def test_task_tool_uses_due_date_without_inventing_time(container: Contain
     assert result["ok"] is True
     assert result["task"]["due_date"] == "2030-01-02"
     assert result["task"]["due_at"] is None
+
+
+@pytest.mark.asyncio
+async def test_task_tool_resolves_nearest_monday_and_skips_identical_update(
+    container: Container,
+) -> None:
+    await container.db.initialize()
+    task = await container.tasks.create(TaskCreate(title="Проверить домашнюю сеть"))
+    context = ToolContext(
+        transport="test",
+        agent_id="task",
+        reference_datetime=datetime(
+            2026, 12, 2, 12, tzinfo=timezone(timedelta(hours=3))
+        ),
+    )
+
+    moved = await container.tools.execute(
+        "update_task",
+        {"task_id": task["id"], "due_expression": "ближайший понедельник"},
+        context,
+    )
+    unchanged = await container.tools.execute(
+        "update_task",
+        {"task_id": task["id"], "due_expression": "ближайший понедельник"},
+        context,
+    )
+
+    assert moved["task"]["due_date"] == "2026-12-07"
+    assert moved["task"]["due_at"] is None
+    assert unchanged["ok"] is True
+    assert unchanged["executed"] is False
+    assert unchanged["unchanged"] is True
+
+
+@pytest.mark.asyncio
+async def test_reminder_uses_backend_date_resolver(container: Container) -> None:
+    await container.db.initialize()
+    result = await container.tools.execute(
+        "create_reminder",
+        {"text": "Позвонить врачу", "due_expression": "завтра в 9"},
+        ToolContext(
+            transport="test",
+            agent_id="calendar",
+            reference_datetime=datetime(
+                2026, 12, 2, 12, tzinfo=timezone(timedelta(hours=3))
+            ),
+        ),
+    )
+
+    assert result["ok"] is True
+    assert result["reminder"]["due_at"] == "2026-12-03T06:00:00+00:00"
+
+
+@pytest.mark.asyncio
+async def test_task_move_finishes_from_verified_tool_result_without_final_llm(
+    container: Container,
+) -> None:
+    await container.db.initialize()
+    task = await container.tasks.create(TaskCreate(title="Проверить домашнюю сеть"))
+
+    class MoveTaskLLM:
+        def __init__(self) -> None:
+            self.calls = 0
+            self.tool_names: list[list[str]] = []
+
+        async def complete(
+            self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]
+        ) -> dict[str, Any]:
+            self.tool_names.append([item["function"]["name"] for item in tools])
+            self.calls += 1
+            if self.calls == 1:
+                return {
+                    "content": None,
+                    "_timing": {
+                        "model_resolution_ms": 4,
+                        "model_load_ms": 1200,
+                        "runtime_load_ms": 1100,
+                        "inference_ms": 80,
+                        "model_was_loaded": False,
+                    },
+                    "tool_calls": [
+                        {
+                            "id": "search",
+                            "type": "function",
+                            "function": {
+                                "name": "search_tasks",
+                                "arguments": json.dumps({"query": "домашняя сеть"}),
+                            },
+                        }
+                    ],
+                }
+            return {
+                "content": None,
+                "_timing": {
+                    "model_resolution_ms": 1,
+                    "model_load_ms": 0,
+                    "runtime_load_ms": 0,
+                    "inference_ms": 70,
+                    "model_was_loaded": True,
+                },
+                "tool_calls": [
+                    {
+                        "id": "update",
+                        "type": "function",
+                        "function": {
+                            "name": "update_task",
+                            "arguments": json.dumps(
+                                {
+                                    "task_id": task["id"],
+                                    "due_expression": "ближайший понедельник",
+                                }
+                            ),
+                        },
+                    }
+                ],
+            }
+
+    fake = MoveTaskLLM()
+    container.chat.llm = fake  # type: ignore[assignment]
+    container.chat.clock = lambda: datetime(
+        2026, 12, 2, 12, tzinfo=timezone(timedelta(hours=3))
+    )
+    response = await container.chat.reply(
+        "Перенеси задачу по проверке домашней сети на ближайший понедельник, время пока не назначай"
+    )
+
+    assert fake.calls == 2
+    assert fake.tool_names == [
+        ["update_task", "search_tasks"],
+        ["update_task", "search_tasks"],
+    ]
+    assert response.llm_calls == 2
+    assert "deadline-parsing" in response.skills
+    assert "project-classification" not in response.skills
+    assert response.tool_events[-1].result["task"]["due_date"] == "2026-12-07"
+    assert response.timings["model_load_ms"] == 1200
+    assert response.timings["runtime_load_ms"] == 1100
+    assert response.timings["inference_ms"] == 150
+    assert response.timings["tools_ms"] >= 0
+    assert "проверенных результатов" in response.trace[-1]["message"]
 
 
 @pytest.mark.asyncio

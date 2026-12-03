@@ -58,6 +58,15 @@
 - [x] Dynamic chat message sizing, compact traces, live stages and cancellation controls
 - [x] Installer/pytest data isolation from the real user profile
 
+## 0.4.2 — Deterministic dates and cold-start diagnostics
+
+- [x] Backend Date Resolver for relative dates, weekdays and calendar boundaries
+- [x] Startup/manual model warmup with GUI toggle and GPT-OSS Reasoning Effort
+- [x] Runtime load state plus separate load, inference, queue and tool timings
+- [x] Minimal Skills/tool schemas and bounded context for routine task changes
+- [x] Idempotent task updates and verified tool-result final responses
+- [x] Themed modal dialogs with localized standard buttons
+
 ## 0.5 — Retrieval and knowledge
 
 - [ ] Local embedding adapter and hybrid semantic/lexical ranking

@@ -62,9 +62,16 @@ async def test_builtin_registry_and_russian_routing(container: Container) -> Non
     assert (await container.agent_engine.select_agent("Сегодня обновил прошивку NanoPi"))["id"] == "memory"
     selected = await container.agent_engine.select_skills("calendar", "Напомни завтра в 9")
     assert {item["id"] for item in selected} >= {"deadline-parsing", "reminder-management"}
+    moved = await container.agent_engine.select_skills(
+        "task", "Перенеси задачу на ближайший понедельник"
+    )
+    moved_ids = {item["id"] for item in moved}
+    assert "deadline-parsing" in moved_ids
+    assert "project-classification" not in moved_ids
     task_agent = next(item for item in agents if item["id"] == "task")
     assert "search_tasks" in task_agent["tools"]
     assert "internal IDs" in task_agent["system_prompt"]
+    assert task_agent["memory_policy"] == "none"
 
 
 @pytest.mark.asyncio
@@ -123,20 +130,20 @@ async def test_builtin_skill_upgrade_preserves_user_override(container: Containe
     await container.agent_engine.initialize()
     current = await container.agent_engine.get_skill("task-management")
     assert current
-    old_content = current["content"].replace("version: 1.1.0", "version: 1.0.0")
+    old_content = current["content"].replace("version: 1.2.0", "version: 1.1.0")
     await container.db.execute(
-        "UPDATE skills SET content=?,default_content=?,version='1.0.0' "
+        "UPDATE skills SET content=?,default_content=?,version='1.1.0' "
         "WHERE id='task-management'",
         (old_content, old_content),
     )
     container.agent_engine._initialized = False
     await container.agent_engine.initialize()
     upgraded = await container.agent_engine.get_skill("task-management")
-    assert upgraded and upgraded["version"] == "1.1.0"
+    assert upgraded and upgraded["version"] == "1.2.0"
     assert upgraded["content"] != old_content
 
     override = upgraded["content"].replace(
-        "version: 1.1.0", "version: 9.0.0"
+        "version: 1.2.0", "version: 9.0.0"
     ).replace("# Ограничения", "Пользовательская инструкция.\n\n# Ограничения")
     override_path = str(container.settings.data_dir / "skills" / "overrides" / "SKILL.md")
     await container.db.execute(
@@ -254,6 +261,20 @@ async def test_orchestrator_executes_russian_task_and_reports_trace(container: C
     assert response.tool_events[0].result["ok"] is True
     assert {item["stage"] for item in response.trace} >= {"classifying", "context", "tools", "completed"}
     assert (await container.tasks.list())[0]["title"] == "Подготовить отчёт"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("weekday", ["среда", "пятницы", "субботу", "воскресенье"])
+async def test_deadline_skill_routes_all_russian_weekday_forms(
+    container: Container, weekday: str
+) -> None:
+    await container.agent_engine.initialize()
+
+    skills = await container.agent_engine.select_skills(
+        "task", f"Перенеси задачу на ближайшую {weekday}"
+    )
+
+    assert "deadline-parsing" in {item["id"] for item in skills}
 
 
 @pytest.mark.asyncio

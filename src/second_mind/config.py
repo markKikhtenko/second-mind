@@ -4,7 +4,7 @@ import json
 import os
 from contextlib import suppress
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import keyring
 from platformdirs import user_data_path
@@ -31,6 +31,8 @@ class AppSettings(BaseModel):
     llm_base_url: str = "http://127.0.0.1:1234"
     llm_model: str | None = None
     llm_timeout_seconds: float = Field(default=180.0, ge=5, le=900)
+    llm_warmup_on_start: bool = True
+    llm_reasoning_effort: Literal["none", "low", "medium", "high"] | None = None
     telegram_allowed_user_ids: list[int] = Field(default_factory=list)
     telegram_enabled: bool = False
     whisper_model: str = "small"

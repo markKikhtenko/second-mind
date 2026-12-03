@@ -11,7 +11,14 @@ pytest.importorskip("PySide6")
 
 from PySide6.QtCore import QCoreApplication, QEvent, QThreadPool  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
-from PySide6.QtWidgets import QApplication, QToolButton, QVBoxLayout, QWidget  # noqa: E402
+from PySide6.QtWidgets import (  # noqa: E402
+    QApplication,
+    QDialog,
+    QDialogButtonBox,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
 
 from second_mind.desktop import (  # noqa: E402
     AutoHeightTextBrowser,
@@ -208,6 +215,28 @@ def test_model_combo_returns_runtime_id_not_display_name() -> None:
     page.models.setCurrentIndex(0)
 
     assert page.selected_model_id() == "openai/gpt-oss-20b"
+
+
+def test_light_dialog_uses_theme_and_localized_standard_buttons() -> None:
+    app = QApplication.instance() or QApplication([])
+    theme = ThemeManager(app)
+    theme.set_mode("light")
+    dialog = QDialog()
+    layout = QVBoxLayout(dialog)
+    buttons = QDialogButtonBox(
+        QDialogButtonBox.StandardButton.Yes
+        | QDialogButtonBox.StandardButton.No
+        | QDialogButtonBox.StandardButton.Close
+    )
+    layout.addWidget(buttons)
+    dialog.show()
+    app.processEvents()
+
+    assert "QDialog, QMessageBox" in app.styleSheet()
+    assert buttons.button(QDialogButtonBox.StandardButton.Yes).text() == "Да"
+    assert buttons.button(QDialogButtonBox.StandardButton.No).text() == "Нет"
+    assert buttons.button(QDialogButtonBox.StandardButton.Close).text() == "Закрыть"
+    dialog.close()
 
 
 def test_all_desktop_pages_construct_and_themes_apply() -> None:

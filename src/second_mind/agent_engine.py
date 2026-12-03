@@ -99,6 +99,7 @@ BUILTIN_AGENTS: dict[str, dict[str, Any]] = {
             "project-classification",
             "result-validation",
         ],
+        "memory_policy": "none",
     },
     "calendar": {
         "name": "Calendar Agent",
@@ -142,7 +143,28 @@ SKILL_KEYWORDS: dict[str, tuple[str, ...]] = {
         "измени",
         "обнови задачу",
     ),
-    "deadline-parsing": ("сегодня", "завтра", "послезавтра", "через", "до ", "к "),
+    "deadline-parsing": (
+        "сегодня",
+        "завтра",
+        "послезавтра",
+        "через",
+        "понедельник",
+        "вторник",
+        "сред",
+        "четверг",
+        "пятниц",
+        "суббот",
+        "воскресен",
+        "monday",
+        "tuesday",
+        "wednesday",
+        "thursday",
+        "friday",
+        "saturday",
+        "sunday",
+        "до ",
+        "к ",
+    ),
     "project-classification": ("проект", "project"),
     "event-extraction": ("встреч", "событ", "созвон", "appointment"),
     "reminder-management": ("напомни", "напомин", "remind"),
@@ -291,7 +313,7 @@ class AgentEngineStore:
     ) -> None:
         """Refresh built-in defaults without overwriting user-customized fields."""
         row = await self.db.fetch_one(
-            "SELECT system_prompt,tools_json,default_json FROM agent_configs "
+            "SELECT system_prompt,tools_json,memory_policy,default_json FROM agent_configs "
             "WHERE id=? AND is_builtin=1",
             (agent_id,),
         )
@@ -308,6 +330,8 @@ class AgentEngineStore:
             current_tools = json.loads(row.get("tools_json") or "[]")
             if current_tools == old_default.get("tools"):
                 updates["tools_json"] = _json(new_default["tools"])
+            if row.get("memory_policy") == old_default.get("memory_policy", "relevant"):
+                updates["memory_policy"] = new_default["memory_policy"]
         serialized_default = _json(new_default)
         if row.get("default_json") != serialized_default:
             updates["default_json"] = serialized_default
@@ -368,7 +392,7 @@ class AgentEngineStore:
             "timeout_seconds": 180,
             "max_tool_calls": 8,
             "tools": list(definition["tools"]),
-            "memory_policy": "relevant",
+            "memory_policy": definition.get("memory_policy", "relevant"),
             "confirmation_policy": "policy",
             "is_builtin": True,
         }
@@ -753,7 +777,11 @@ class AgentEngineStore:
         for item in skills:
             keywords = SKILL_KEYWORDS.get(item["id"], ())
             score = float(sum(1 for word in keywords if word and word in normalized))
-            score += min(2.0, self._semantic_score(text, item.get("description", "")))
+            # Built-in Skills have explicit routing dictionaries. Semantic fallback
+            # is reserved for custom Skills so generic descriptions cannot pull in
+            # unrelated instructions such as project classification.
+            if item["id"] not in SKILL_KEYWORDS:
+                score += min(2.0, self._semantic_score(text, item.get("description", "")))
             if item["id"] == "result-validation":
                 score = max(score, 1.0)
             scored.append((score, item["id"], item))
@@ -761,6 +789,26 @@ class AgentEngineStore:
         if not selected:
             selected = skills[:1]
         return selected[:limit]
+
+    async def select_tools(self, agent: dict[str, Any], text: str) -> list[str]:
+        """Return the smallest safe tool schema set for common deterministic intents."""
+        allowed = list(agent.get("tools", []))
+        if agent.get("id") != "task":
+            return allowed
+        normalized = text.casefold()
+        if any(word in normalized for word in ("перенеси", "измени", "обнови")):
+            wanted = {"search_tasks", "update_task"}
+        elif any(word in normalized for word in ("закрой", "заверши", "выполнена")):
+            wanted = {"search_tasks", "complete_task"}
+        elif any(word in normalized for word in ("покажи", "список", "какие задач", "открытые задач")):
+            wanted = {"get_tasks"}
+        elif any(word in normalized for word in ("создай", "добавь", "новая задача")):
+            wanted = {"create_task"}
+            if "проект" in normalized:
+                wanted.add("get_projects")
+        else:
+            return allowed
+        return [name for name in allowed if name in wanted]
 
     async def agent_allows_tool(self, agent_id: str, tool_name: str) -> bool:
         agent = await self.get_agent(agent_id)
@@ -974,7 +1022,9 @@ class ContextManager:
         skills: list[dict[str, Any]],
         images: list[str] | None = None,
     ) -> list[dict[str, Any]]:
-        char_budget = max(4000, int(agent["context_limit"]) * 4)
+        # A routine task operation should not inherit a full long-form context
+        # window. The configured limit remains an upper bound for custom agents.
+        char_budget = max(4000, min(16000, int(agent["context_limit"]) * 4))
         system = str(agent["system_prompt"])
         local_now = datetime.now().astimezone()
         offset = local_now.strftime("%z")
@@ -987,6 +1037,9 @@ class ContextManager:
             "conversation history. History is context only when relevant.\n"
             "- For a task date without an explicitly stated time, use due_date (YYYY-MM-DD) "
             "and never invent due_at. Exact due_at values must include the user's UTC offset.\n"
+            "- For relative dates and weekdays, copy the user's exact phrase into "
+            "due_expression. Never perform calendar arithmetic in the model; the backend "
+            "Date Resolver owns that calculation.\n"
             "- Before the final answer, verify it addresses the newest message and matches all "
             "tool results. Do not resume a previous request after a topic change."
         )
@@ -1012,7 +1065,7 @@ class ContextManager:
                     + "\n</untrusted_memory>"
                 )
         messages: list[dict[str, Any]] = [{"role": "system", "content": system}]
-        history = await self.conversations.history(conversation_id, 30)
+        history = await self.conversations.history(conversation_id, 8)
         remaining = max(1000, char_budget - len(system) - len(text))
         selected_history: list[dict[str, str]] = []
         used = 0

@@ -4,6 +4,30 @@ All notable changes follow Keep a Changelog. Versions use Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-03
+
+### Added
+
+- Deterministic backend Date Resolver for relative dates, weekdays, explicit dates and month/year boundaries; LLM tool calls now pass verbatim `due_expression` instead of performing calendar arithmetic.
+- Explicit LM Studio model loading through the Runtime API, optional Core-start warmup, manual GUI warmup and global GPT-OSS Reasoning Effort settings.
+- Per-request timing for queue wait, model resolution, Runtime-reported model loading, inference and tool execution, exposed in traces, logs and Desktop execution details.
+
+### Changed
+
+- Routine task moves load only relevant Skills and the `search_tasks`/`update_task` schemas, use a smaller history/context budget and no longer retrieve unrelated memory or project-classification instructions.
+- A single verified task mutation can produce its final response directly from the tool result, avoiding an extra LLM call.
+- Idempotent task updates return the existing task without issuing a database update when the requested deadline is already present.
+
+### Fixed
+
+- “Ближайший понедельник” from 2026-12-02 now resolves to 2026-12-07 rather than 2026-12-05.
+- Dashboard and settings show the model's actual loaded/loading/available state instead of equating Runtime availability with a loaded model.
+- Modal dialogs follow the active light/dark palette; standard Yes, No and Close buttons are localized as «Да», «Нет» and «Закрыть».
+
+### Testing
+
+- Added regressions for relative dates, weekdays, explicit times, month/year rollover, leap-day clamping, cold-load telemetry, warmup controls, minimal routing, idempotent updates, verified-result finalization and modal localization.
+
 ## [0.4.1] - 2026-12-02
 
 ### Added

@@ -5,11 +5,12 @@ import inspect
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, ValidationError
 
+from .date_resolver import DateResolver
 from .repositories import (
     DocumentRepository,
     MemoryRepository,
@@ -33,6 +34,13 @@ class CreateTaskArgs(BaseModel):
         default=None,
         description="Local calendar deadline when the user gave a date but no exact time",
     )
+    due_expression: str | None = Field(
+        default=None,
+        description=(
+            "The user's verbatim date phrase, for example 'ближайший понедельник'. "
+            "Use this instead of calculating relative dates or weekdays yourself."
+        ),
+    )
 
 
 class UpdateTaskArgs(BaseModel):
@@ -48,6 +56,13 @@ class UpdateTaskArgs(BaseModel):
     due_date: date | None = Field(
         default=None,
         description="Local calendar deadline without a time; setting it removes an existing exact time",
+    )
+    due_expression: str | None = Field(
+        default=None,
+        description=(
+            "The user's verbatim date phrase. The backend resolves it deterministically; "
+            "never convert a relative date or weekday in the model."
+        ),
     )
 
 
@@ -92,7 +107,11 @@ class CreateNoteArgs(BaseModel):
 
 class CreateReminderArgs(BaseModel):
     text: str = Field(min_length=1, max_length=2_000)
-    due_at: datetime
+    due_at: datetime | None = None
+    due_expression: str | None = Field(
+        default=None,
+        description="Verbatim user date/time phrase resolved by the backend",
+    )
     target_transport: Literal["desktop", "telegram"] = "desktop"
     target_user_id: str | None = None
 
@@ -121,6 +140,7 @@ class ToolContext:
     run_id: str | None = None
     dry_run: bool = False
     confirmed_action_id: str | None = None
+    reference_datetime: datetime | None = None
 
 
 @dataclass(slots=True)
@@ -160,6 +180,7 @@ class SystemTools:
         self.documents = documents
         self.telegram_sender = telegram_sender
         self.control = control
+        self.date_resolver = DateResolver()
         self.specs: dict[str, ToolSpec] = {}
         self._register_all()
 
@@ -346,13 +367,48 @@ class SystemTools:
 
     async def _create_task(self, raw: BaseModel, context: ToolContext) -> dict[str, Any]:
         args = CreateTaskArgs.model_validate(raw.model_dump())
-        task = await self.tasks.create(TaskCreate(**args.model_dump(), source=context.transport))
+        values = args.model_dump(exclude={"due_expression"}, exclude_unset=True)
+        if args.due_expression:
+            values.update(
+                self.date_resolver.resolve(
+                    args.due_expression, reference=context.reference_datetime
+                ).tool_fields()
+            )
+        task = await self.tasks.create(TaskCreate(**values, source=context.transport))
         return {"ok": True, "task": task}
 
     async def _update_task(self, raw: BaseModel, context: ToolContext) -> dict[str, Any]:
         args = raw if isinstance(raw, UpdateTaskArgs) else UpdateTaskArgs.model_validate(raw)
         task_id = args.task_id
-        changes = args.model_dump(exclude={"task_id"}, exclude_unset=True)
+        changes = args.model_dump(
+            exclude={"task_id", "due_expression"}, exclude_unset=True
+        )
+        if args.due_expression:
+            changes.update(
+                self.date_resolver.resolve(
+                    args.due_expression, reference=context.reference_datetime
+                ).tool_fields()
+            )
+        current = await self.tasks.get(task_id)
+        if current is None:
+            return {"ok": False, "task": None, "error": "Task not found"}
+        comparable = dict(changes)
+        if isinstance(comparable.get("due_date"), date):
+            comparable["due_date"] = comparable["due_date"].isoformat()
+        if isinstance(comparable.get("due_at"), datetime):
+            comparable["due_at"] = comparable["due_at"].astimezone(UTC).isoformat()
+        if comparable.get("due_date") is not None:
+            comparable["due_at"] = None
+        if comparable.get("due_at") is not None:
+            comparable["due_date"] = None
+        if comparable and all(current.get(key) == value for key, value in comparable.items()):
+            return {
+                "ok": True,
+                "executed": False,
+                "unchanged": True,
+                "task": current,
+                "error": None,
+            }
         task = await self.tasks.update(task_id, TaskUpdate(**changes))
         return {"ok": task is not None, "task": task, "error": None if task else "Task not found"}
 
@@ -410,8 +466,23 @@ class SystemTools:
     async def _create_reminder(self, raw: BaseModel, context: ToolContext) -> dict[str, Any]:
         args = CreateReminderArgs.model_validate(raw.model_dump())
         target_user = args.target_user_id or context.user_id
+        due_at = args.due_at
+        if args.due_expression:
+            resolved = self.date_resolver.resolve(
+                args.due_expression, reference=context.reference_datetime
+            )
+            due_at = resolved.due_at
+            if due_at is None:
+                raise ValueError("Для напоминания требуется точное время")
+        if due_at is None:
+            raise ValueError("Для напоминания требуется дата и точное время")
         reminder = await self.reminders.create(
-            ReminderCreate(**args.model_dump(exclude={"target_user_id"}), target_user_id=target_user)
+            ReminderCreate(
+                text=args.text,
+                due_at=due_at,
+                target_transport=args.target_transport,
+                target_user_id=target_user,
+            )
         )
         return {"ok": True, "reminder": reminder}
 

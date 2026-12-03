@@ -78,13 +78,13 @@ sequenceDiagram
 
 ## Data model
 
-IDs are UUIDs. Exact timestamps are UTC ISO-8601; tasks with a calendar deadline but no stated time use a separate local `due_date` and never synthesize midnight or 09:00. SQLite uses foreign keys, WAL and a busy timeout. FTS5 indexes memory and extracted document text. Normalized hashes plus conservative lexical equivalence deduplicate memory without embeddings. Inbox `(transport, external_id)` uniqueness prevents repeated effects after polling retries.
+IDs are UUIDs. Exact timestamps are UTC ISO-8601; tasks with a calendar deadline but no stated time use a separate local `due_date` and never synthesize midnight or 09:00. Relative dates and weekdays enter tools as verbatim `due_expression` values and are resolved deterministically by backend code from one fixed local request timestamp. SQLite uses foreign keys, WAL and a busy timeout. FTS5 indexes memory and extracted document text. Normalized hashes plus conservative lexical equivalence deduplicate memory without embeddings. Inbox `(transport, external_id)` uniqueness prevents repeated effects after polling retries.
 
 Migration 2 adds `agent_configs`, `skills`, `agent_skills`, `tool_policies`, `tool_call_history`, `tool_approvals` and `agent_runs`; migration 3 adds `tasks.due_date`. Built-in definitions are reconciled only when their current field still equals the previous factory default. Custom prompts, tool lists, Skill contents and override paths are preserved. Custom Skills and overrides are mirrored under the user data directory, outside application files.
 
 The Context Manager budgets prompt size by source priority: system safety rules, selected agent configuration, local date/time/UTC offset, at most four relevant Skills, current user input, relevant FTS5 memory and the newest conversation history that fits. The newest message is marked as authoritative; history is contextual only. It never sends the complete knowledge base or all agent prompts/Skills. Embeddings and vector retrieval remain deferred to v0.5.
 
-All agents share one LM Studio Runtime provider. The default `asyncio.Lock` serializes inference so configuring more agents does not load more model instances. Simple slash commands bypass the model; deterministic routing does not add a classification LLM call.
+All agents share one LM Studio Runtime provider. The default `asyncio.Lock` serializes inference so configuring more agents does not load more model instances. Core can explicitly load the selected model at startup through the supported Runtime endpoint; this is configurable and can also be triggered from Desktop. Traces record queue wait, model resolution, Runtime load, inference and tool execution separately. Simple slash commands bypass the model; deterministic routing does not add a classification LLM call.
 
 The Storage Manager uses SQLite's online Backup API rather than copying live database files. Backup archives contain a consistent database snapshot, sanitized configuration, agent/Skill state and attachments. Restore validates archive paths and database integrity, and relocation stages a verified copy before switching configuration.
 

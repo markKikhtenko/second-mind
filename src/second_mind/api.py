@@ -97,6 +97,7 @@ def create_app(container: Container | None = None) -> FastAPI:
     @router.get("/health")
     async def health() -> dict[str, Any]:
         llm, inbox = await asyncio.gather(target.llm.health(), target.inbox.counts())
+        llm["warmup"] = target.llm_warmup_status
         task_count = await target.db.fetch_one(
             "SELECT COUNT(*) AS count FROM tasks WHERE status IN ('open','in_progress')"
         )
@@ -174,6 +175,13 @@ def create_app(container: Container | None = None) -> FastAPI:
             if llm_api_token is not None:
                 target.secrets.set("llm_api_token", llm_api_token)
             target.save_settings()
+            if {"llm_warmup_on_start", "llm_base_url", "llm_model"} & changes.keys():
+                if candidate.llm_warmup_on_start:
+                    target.start_llm_warmup(
+                        restart=bool({"llm_base_url", "llm_model"} & changes.keys())
+                    )
+                else:
+                    target.cancel_llm_warmup()
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return public_settings(target)
@@ -191,6 +199,20 @@ def create_app(container: Container | None = None) -> FastAPI:
         base_url: str | None = Query(default=None, min_length=1, max_length=2_000),
     ) -> dict[str, Any]:
         return await target.llm.connection_status(base_url=base_url)
+
+    @router.post("/llm/warmup")
+    async def llm_warmup() -> dict[str, Any]:
+        target.llm_warmup_status = {
+            "status": "loading",
+            "model": target.settings.llm_model,
+        }
+        try:
+            result = await target.llm.warmup()
+        except Exception as exc:
+            target.llm_warmup_status = {"status": "failed", "error": str(exc)}
+            raise
+        target.llm_warmup_status = {"status": "loaded", **result}
+        return target.llm_warmup_status
 
     @router.post("/chat", response_model=ChatResponse)
     async def chat(request: ChatRequest) -> ChatResponse:

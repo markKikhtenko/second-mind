@@ -144,6 +144,9 @@ def stylesheet(p: Palette) -> str:
 * {{ font-family: "Segoe UI"; font-size: 13px; }}
 QWidget {{ color: {p.text}; background: transparent; }}
 QMainWindow, QWidget#appRoot {{ background: {p.background}; }}
+QDialog, QMessageBox {{ background: {p.surface}; color: {p.text}; }}
+QDialog QLabel, QMessageBox QLabel {{ color: {p.text}; background: transparent; }}
+QDialogButtonBox {{ background: transparent; }}
 QWidget#sidebar {{ background: {p.sidebar}; border-right: 1px solid {p.border}; }}
 QLabel#brandName {{ font-size: 15px; font-weight: 700; letter-spacing: .2px; }}
 QLabel#brandVersion, QLabel[role="muted"] {{ color: {p.muted}; }}

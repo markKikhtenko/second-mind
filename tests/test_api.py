@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -140,3 +141,46 @@ def test_llm_settings_apply_immediately_without_resetting_other_settings(
     container.llm.connection_status.assert_awaited_once_with(
         base_url="http://127.0.0.1:1235"
     )
+
+
+def test_llm_warmup_and_gpt_oss_settings_are_controllable(container: Container) -> None:
+    container.llm.warmup = AsyncMock(
+        return_value={
+            "ok": True,
+            "model": "openai/gpt-oss-20b",
+            "status": "loaded",
+            "model_load_ms": 1200,
+            "runtime_load_ms": 1100,
+        }
+    )
+
+    with TestClient(create_app(container)) as client:
+        settings = client.patch(
+            "/api/settings",
+            json={"llm_warmup_on_start": False, "llm_reasoning_effort": "medium"},
+        )
+        warmed = client.post("/api/llm/warmup")
+
+    assert settings.status_code == 200
+    assert settings.json()["llm_warmup_on_start"] is False
+    assert settings.json()["llm_reasoning_effort"] == "medium"
+    assert warmed.status_code == 200
+    assert warmed.json()["status"] == "loaded"
+    container.llm.warmup.assert_awaited_once_with()
+
+
+def test_core_start_warms_model_when_enabled(container: Container) -> None:
+    container.settings.llm_warmup_on_start = True
+    container.llm.warmup = AsyncMock(
+        return_value={"ok": True, "model": "gpt-oss", "status": "loaded"}
+    )
+
+    async def exercise() -> None:
+        await container.start()
+        await asyncio.sleep(0)
+        await container.stop()
+
+    asyncio.run(exercise())
+
+    container.llm.warmup.assert_awaited_once_with(None)
+    assert container.llm_warmup_status["status"] == "loaded"

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import sys
+from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -86,12 +88,16 @@ class Container:
         self.scheduler = SchedulerService(self.reminders, self.logs, self.storage)
         self.scheduler.telegram_sender = self.telegram.send
         self.updates = UpdateService(self.settings, __version__)
+        self._llm_warmup_task: asyncio.Task[None] | None = None
+        self.llm_warmup_status: dict[str, object] = {"status": "idle"}
 
     async def start(self) -> None:
         await self.db.initialize()
         await self.agent_engine.initialize()
         self.settings.attachments_dir.mkdir(parents=True, exist_ok=True)
         self.scheduler.start()
+        if self.settings.llm_warmup_on_start:
+            self.start_llm_warmup()
         if self.settings.telegram_enabled:
             try:
                 await self.telegram.start()
@@ -99,8 +105,33 @@ class Container:
                 self.telegram.last_error = str(exc)
 
     async def stop(self) -> None:
+        if self._llm_warmup_task and not self._llm_warmup_task.done():
+            self._llm_warmup_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._llm_warmup_task
         await self.telegram.stop()
         await self.scheduler.stop()
+
+    def start_llm_warmup(self, model: str | None = None, *, restart: bool = False) -> None:
+        if self._llm_warmup_task and not self._llm_warmup_task.done():
+            if not restart:
+                return
+            self._llm_warmup_task.cancel()
+
+        async def run() -> None:
+            self.llm_warmup_status = {"status": "loading", "model": model or self.settings.llm_model}
+            try:
+                result = await self.llm.warmup(model)
+                self.llm_warmup_status = {"status": "loaded", **result}
+            except Exception as exc:
+                self.llm_warmup_status = {"status": "failed", "error": str(exc)}
+
+        self._llm_warmup_task = asyncio.create_task(run(), name="llm-warmup")
+
+    def cancel_llm_warmup(self) -> None:
+        if self._llm_warmup_task and not self._llm_warmup_task.done():
+            self._llm_warmup_task.cancel()
+        self.llm_warmup_status = {"status": "disabled"}
 
     def save_settings(self) -> None:
         self.config_manager.save(self.settings)

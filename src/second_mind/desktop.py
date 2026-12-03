@@ -21,6 +21,7 @@ import httpx
 from PySide6.QtCore import (
     QDate,
     QDateTime,
+    QEvent,
     QObject,
     QRunnable,
     QSettings,
@@ -169,6 +170,7 @@ class ThemeManager(QObject):
         self.app = app
         self.settings = QSettings("SecondMind", "Desktop")
         self.mode = str(self.settings.value("theme", "system"))
+        self.app.installEventFilter(self)
         hints = QGuiApplication.styleHints()
         if hasattr(hints, "colorSchemeChanged"):
             hints.colorSchemeChanged.connect(
@@ -190,6 +192,32 @@ class ThemeManager(QObject):
     def apply(self) -> None:
         self.app.setStyleSheet(stylesheet(self.palette))
         self.changed.emit(self.mode)
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if event.type() == QEvent.Type.Show and isinstance(watched, QDialog):
+            self._localize_dialog(watched)
+        return super().eventFilter(watched, event)
+
+    @staticmethod
+    def _localize_dialog(dialog: QDialog) -> None:
+        labels = {
+            QDialogButtonBox.StandardButton.Yes: "Да",
+            QDialogButtonBox.StandardButton.No: "Нет",
+            QDialogButtonBox.StandardButton.Close: "Закрыть",
+            QDialogButtonBox.StandardButton.Cancel: "Отмена",
+            QDialogButtonBox.StandardButton.Save: "Сохранить",
+            QDialogButtonBox.StandardButton.Ok: "ОК",
+        }
+        for box in dialog.findChildren(QDialogButtonBox):
+            for button in box.buttons():
+                text = labels.get(box.standardButton(button))
+                if text:
+                    button.setText(text)
+        if isinstance(dialog, QMessageBox):
+            for button in dialog.buttons():
+                text = labels.get(dialog.standardButton(button))
+                if text:
+                    button.setText(text)
 
     def set_mode(self, mode: str) -> None:
         if mode in {"system", "light", "dark"}:
@@ -513,7 +541,15 @@ class DashboardPage(BasePage):
         )
         self.metrics["model"].set_value(
             str(llm.get("current_model") or "Не выбрана"),
-            "Загружена в Runtime" if llm.get("available") else "Ожидание Runtime",
+            {
+                "loaded": "Загружена в Runtime",
+                "loading": "Загружается в Runtime",
+                "available": "Доступна, но не загружена",
+                "unavailable": "Недоступна",
+            }.get(
+                str(llm.get("current_model_status")),
+                "Ожидание Runtime" if not llm.get("available") else "Статус неизвестен",
+            ),
         )
         telegram = data.get("telegram", {})
         self.metrics["telegram"].set_value(
@@ -892,6 +928,20 @@ class ChatPage(BasePage):
         skills.setProperty("role", "muted")
         skills.setWordWrap(True)
         details_layout.addWidget(skills)
+        timings = result.get("timings") or {}
+        if timings:
+            timing_line = QLabel(
+                "Метрики: очередь — "
+                f"{timings.get('queue_ms', 0)} мс; разрешение модели — "
+                f"{timings.get('model_resolution_ms', 0)} мс; загрузка — "
+                f"{timings.get('model_load_ms', 0)} мс "
+                f"(Runtime: {timings.get('runtime_load_ms', 0)} мс); инференс — "
+                f"{timings.get('inference_ms', 0)} мс; инструменты — "
+                f"{timings.get('tools_ms', 0)} мс."
+            )
+            timing_line.setProperty("role", "muted")
+            timing_line.setWordWrap(True)
+            details_layout.addWidget(timing_line)
         for item in trace:
             line = QLabel(f"{item.get('at_ms', 0)} мс · {item.get('message', item.get('stage', 'этап'))}")
             line.setProperty("role", "muted")
@@ -2874,8 +2924,20 @@ class SettingsPage(BasePage):
         self.models = QComboBox()
         self.models.setEditable(True)
         self.models.setPlaceholderText("Автоматический выбор")
+        self.llm_reasoning = QComboBox()
+        for title, value in (
+            ("Автоматически", None),
+            ("Без рассуждений", "none"),
+            ("Низкий", "low"),
+            ("Средний", "medium"),
+            ("Высокий", "high"),
+        ):
+            self.llm_reasoning.addItem(title, value)
+        self.llm_warmup = QCheckBox("Прогревать выбранную модель при запуске Core")
         form.addRow("LM Studio API", self.llm_url)
         form.addRow("Модель", self.models)
+        form.addRow("Reasoning Effort", self.llm_reasoning)
+        form.addRow("Автопрогрев", self.llm_warmup)
         card.body.addLayout(form)
         controls = QHBoxLayout()
         controls.addWidget(
@@ -2886,6 +2948,14 @@ class SettingsPage(BasePage):
                 "Проверить подключение",
                 "shield",
                 self.test_llm_connection,
+                kind="secondary",
+            )
+        )
+        controls.addWidget(
+            self.button(
+                "Прогреть сейчас",
+                "download",
+                self.warmup_llm,
                 kind="secondary",
             )
         )
@@ -3025,6 +3095,10 @@ class SettingsPage(BasePage):
         self.autostart.setChecked(bool(value.get("autostart_enabled")))
         self.llm_url.setText(value.get("llm_base_url", ""))
         self.set_selected_model(value.get("llm_model"))
+        self.llm_warmup.setChecked(bool(value.get("llm_warmup_on_start", True)))
+        self.llm_reasoning.setCurrentIndex(
+            max(0, self.llm_reasoning.findData(value.get("llm_reasoning_effort")))
+        )
         self.allowed_ids.setText(
             ", ".join(str(item) for item in value.get("telegram_allowed_user_ids", []))
         )
@@ -3074,6 +3148,8 @@ class SettingsPage(BasePage):
         payload = {
             "llm_base_url": self.llm_url.text().strip(),
             "llm_model": self.selected_model_id(),
+            "llm_warmup_on_start": self.llm_warmup.isChecked(),
+            "llm_reasoning_effort": self.llm_reasoning.currentData(),
         }
         self.model_status.setText("Сохранение настроек Runtime…")
         self.work(
@@ -3168,6 +3244,20 @@ class SettingsPage(BasePage):
             lambda message: self.model_status.setText(f"Ошибка подключения: {message}"),
         )
 
+    def warmup_llm(self) -> None:
+        self.model_status.setText("Загрузка выбранной модели в память Runtime…")
+        self.work(
+            lambda: self.client.request("POST", "/llm/warmup", timeout=900),
+            lambda result: (
+                self.model_status.setText(
+                    f"Модель {result.get('model') or 'LLM'} загружена: "
+                    f"Runtime {int(result.get('runtime_load_ms') or result.get('model_load_ms') or 0)} мс."
+                ),
+                self.load_models(),
+            ),
+            lambda message: self.model_status.setText(f"Ошибка прогрева: {message}"),
+        )
+
     def test_telegram(self) -> None:
         token = self.telegram_token.text().strip()
 
@@ -3257,9 +3347,17 @@ class SettingsPage(BasePage):
     def render_diagnostics(self, value: dict[str, Any]) -> None:
         self.raw_diagnostics = value
         system = value.get("system", {})
+        llm = value.get("llm", {})
+        llm_status = {
+            "loaded": "загружена",
+            "loading": "загружается",
+            "available": "доступна, не загружена",
+            "unavailable": "недоступна",
+        }.get(str(llm.get("current_model_status")), "состояние неизвестно")
         self.diagnostic_summary.setText(
             f"Core {value.get('core', {}).get('version', '—')} • PID {system.get('pid', '—')}\n"
             f"{system.get('platform', '—')}\nPython {system.get('python', '—')}"
+            f"\nLLM {llm.get('current_model') or 'не выбрана'}: {llm_status}"
         )
 
     def show_raw_diagnostics(self) -> None:

@@ -16,7 +16,7 @@ def isolate_default_data_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPat
 
 @pytest.fixture
 def container(tmp_path: Path) -> Container:
-    settings = AppSettings(data_dir=tmp_path)
+    settings = AppSettings(data_dir=tmp_path, llm_warmup_on_start=False)
     manager = ConfigManager(tmp_path / "config.json")
     return Container(
         settings=settings,
