@@ -35,7 +35,7 @@ Version 0.4.2 adds deterministic backend date resolution, controllable GPT-OSS w
 
 ## Windows installation
 
-Download `Second-Mind-Setup-0.4.3.exe` from [GitHub Releases](https://github.com/markKikhtenko/second-mind/releases). Python is not required. Setup bundles Core, Desktop, MCP, the Skill library, the detached updater and runtime dependencies, and creates correctly branded Start menu and optional desktop shortcuts.
+Download `Second-Mind-Setup-0.4.4.exe` from [GitHub Releases](https://github.com/markKikhtenko/second-mind/releases). Python is not required. Setup bundles Core, Desktop, MCP, the Skill library, the detached updater and runtime dependencies, and creates correctly branded Start menu and optional desktop shortcuts.
 
 Program files are installed per user. Data remains under `%LOCALAPPDATA%\Second Mind\Second Mind`, so normal reinstall and uninstall preserve the database, attachments and settings.
 

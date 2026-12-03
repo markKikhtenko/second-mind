@@ -6,6 +6,7 @@ import json
 import math
 import mimetypes
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -259,11 +260,31 @@ class ApiClient:
                 response.raise_for_status()
             except httpx.HTTPStatusError as exc:
                 try:
-                    detail = response.json().get("detail")
+                    payload = response.json()
+                    detail = payload.get("detail") if isinstance(payload, dict) else None
                 except ValueError:
                     detail = None
-                raise RuntimeError(detail or str(exc)) from exc
+                safe_path = f"/api{path.partition('?')[0]}"
+                reason = f" {response.reason_phrase}" if response.reason_phrase else ""
+                diagnostic = f"{method.upper()} {safe_path} — HTTP {response.status_code}{reason}"
+                if detail:
+                    diagnostic = f"{diagnostic}: {self._redact_detail(str(detail))}"
+                raise RuntimeError(diagnostic) from exc
             return None if response.status_code == 204 else response.json()
+
+    @staticmethod
+    def _redact_detail(detail: str) -> str:
+        redacted = re.sub(
+            r"(?i)\b(bearer)\s+\S+",
+            r"\1 ***",
+            detail,
+        )
+        redacted = re.sub(
+            r"(?i)\b(token|secret|password|api[-_ ]?key)(\s*[:=]\s*)[^\s,;]+",
+            r"\1\2***",
+            redacted,
+        )
+        return re.sub(r"\b\d{5,12}:[A-Za-z0-9_-]{20,}\b", "***", redacted)
 
 
 class WorkerSignals(QObject):
@@ -434,7 +455,7 @@ class BasePage(QWidget):
         button.setIcon(svg_icon(icon, self.theme.palette.muted))
         button.setIconSize(QSize(17, 17))
         button.setProperty("kind", kind)
-        button.clicked.connect(callback)
+        button.clicked.connect(lambda _checked=False: callback())
         return button
 
     def show_error(self, message: str) -> None:
@@ -693,7 +714,9 @@ class MessageBubble(QFrame):
         copy.setIcon(svg_icon("copy", palette.muted))
         copy.setToolTip("Копировать")
         copy.setFixedSize(28, 28)
-        copy.clicked.connect(lambda: QApplication.clipboard().setText(text))
+        copy.clicked.connect(
+            lambda _checked=False: QApplication.clipboard().setText(text)
+        )
         top.addWidget(author)
         top.addStretch()
         top.addWidget(copy)
@@ -2445,7 +2468,7 @@ class TelegramPage(BasePage):
                 self.button(
                     label,
                     icon,
-                    lambda value=action: self.action(value),
+                    lambda _checked=False, value=action: self.action(value),
                     kind="secondary",
                 )
             )

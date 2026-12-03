@@ -43,7 +43,7 @@
 
 ## Установка Windows
 
-Скачайте `Second-Mind-Setup-0.4.3.exe` из [GitHub Releases](https://github.com/markKikhtenko/second-mind/releases). Python и командная строка не нужны: установщик включает Core, Desktop, MCP, updater, библиотеку Skills и runtime-зависимости.
+Скачайте `Second-Mind-Setup-0.4.4.exe` из [GitHub Releases](https://github.com/markKikhtenko/second-mind/releases). Python и командная строка не нужны: установщик включает Core, Desktop, MCP, updater, библиотеку Skills и runtime-зависимости.
 
 Установщик создаёт ярлык в меню «Пуск», предлагает ярлык рабочего стола и автозапуск Core. Программа устанавливается для текущего пользователя, а данные находятся отдельно в `%LOCALAPPDATA%\Second Mind\Second Mind`, поэтому обычная переустановка или удаление приложения их не стирает.
 

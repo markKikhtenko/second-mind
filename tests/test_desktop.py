@@ -3,30 +3,34 @@ from __future__ import annotations
 import os
 from typing import Any
 
+import httpx
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 pytest.importorskip("PySide6")
 
-from PySide6.QtCore import QCoreApplication, QEvent, QThreadPool  # noqa: E402
+from PySide6.QtCore import QCoreApplication, QEvent, Qt, QThreadPool  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
     QApplication,
     QDialog,
     QDialogButtonBox,
     QMessageBox,
+    QPushButton,
     QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
 from second_mind.desktop import (  # noqa: E402
+    ApiClient,
     AutoHeightTextBrowser,
     ChatPage,
     MainWindow,
     MessageBubble,
     SettingsPage,
+    TelegramPage,
     ThemeManager,
     local_due,
 )
@@ -94,6 +98,13 @@ class FakeClient:
                 "automatic_backups": True,
                 "backup_interval_hours": 24,
                 "backup_retention_days": 30,
+            }
+        if path.startswith("/telegram/"):
+            return {
+                "running": path != "/telegram/stop",
+                "configured": True,
+                "allowed_users": 1,
+                "last_error": None,
             }
         return []
 
@@ -217,6 +228,78 @@ def test_model_combo_returns_runtime_id_not_display_name() -> None:
     page.models.setCurrentIndex(0)
 
     assert page.selected_model_id() == "openai/gpt-oss-20b"
+
+
+def test_telegram_control_buttons_send_expected_actions_on_real_clicks() -> None:
+    app = QApplication.instance() or QApplication([])
+    theme = ThemeManager(app)
+    client = FakeClient()
+    page = TelegramPage(client, theme)
+
+    def run_immediately(operation: Any, success: Any, _error: Any = None) -> None:
+        success(operation())
+
+    page.work = run_immediately  # type: ignore[method-assign]
+    buttons = {button.text(): button for button in page.findChildren(QPushButton)}
+    for label in ("Запустить", "Остановить", "Перезапустить"):
+        QTest.mouseClick(buttons[label], Qt.MouseButton.LeftButton)
+
+    assert client.calls == [
+        ("POST", "/telegram/start"),
+        ("POST", "/telegram/stop"),
+        ("POST", "/telegram/restart"),
+    ]
+    app.removeEventFilter(theme)
+
+
+def test_standard_gui_button_does_not_override_callback_default() -> None:
+    app = QApplication.instance() or QApplication([])
+    theme = ThemeManager(app)
+    page = TelegramPage(FakeClient(), theme)
+    received: list[str] = []
+    button = page.button(
+        "Проверка clicked",
+        "shield",
+        lambda value="expected": received.append(value),
+    )
+
+    QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+
+    assert received == ["expected"]
+    app.removeEventFilter(theme)
+
+
+def test_api_error_diagnostic_includes_route_and_redacts_secrets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real_client = httpx.Client
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            404,
+            json={"detail": "token=server-secret 123456:ABCDEFGHIJKLMNOPQRSTUVWXYZ123456"},
+            request=request,
+        )
+
+    transport = httpx.MockTransport(handler)
+    monkeypatch.setattr(
+        "second_mind.desktop.httpx.Client",
+        lambda **kwargs: real_client(transport=transport, **kwargs),
+    )
+
+    with pytest.raises(RuntimeError) as raised:
+        ApiClient("http://127.0.0.1:8765").request(
+            "POST",
+            "/telegram/start?token=query-secret",
+            json={"telegram_token": "body-secret"},
+        )
+
+    diagnostic = str(raised.value)
+    assert diagnostic.startswith("POST /api/telegram/start — HTTP 404 Not Found")
+    assert "query-secret" not in diagnostic
+    assert "body-secret" not in diagnostic
+    assert "server-secret" not in diagnostic
+    assert "ABCDEFGHIJKLMNOPQRSTUVWXYZ123456" not in diagnostic
 
 
 def test_light_dialog_uses_theme_and_localized_standard_buttons() -> None:

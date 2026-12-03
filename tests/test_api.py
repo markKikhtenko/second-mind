@@ -184,3 +184,18 @@ def test_core_start_warms_model_when_enabled(container: Container) -> None:
 
     container.llm.warmup.assert_awaited_once_with(None)
     assert container.llm_warmup_status["status"] == "loaded"
+
+
+def test_core_start_starts_telegram_when_enabled(container: Container) -> None:
+    container.settings.telegram_enabled = True
+    container.telegram.start = AsyncMock()
+    container.telegram.stop = AsyncMock()
+
+    async def exercise() -> None:
+        await container.start()
+        await container.stop()
+
+    asyncio.run(exercise())
+
+    container.telegram.start.assert_awaited_once_with()
+    container.telegram.stop.assert_awaited_once_with()

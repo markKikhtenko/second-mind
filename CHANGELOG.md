@@ -4,6 +4,20 @@ All notable changes follow Keep a Changelog. Versions use Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.4.4] - 2026-12-03
+
+### Fixed
+
+- Telegram Start, Stop and Restart buttons now discard the `QPushButton.clicked(bool)` state instead of substituting it for the API action name.
+- The shared GUI button adapter now prevents Qt checked-state arguments from overriding optional callback parameters.
+- Desktop HTTP diagnostics now include the request method, API path and response status while redacting query strings, credentials and Telegram bot tokens.
+- Telegram configured for automatic startup is covered as part of the Core startup lifecycle.
+
+### Testing
+
+- Added real Qt mouse-click regressions for all three Telegram controls and the shared button adapter.
+- Added regressions for secret-safe HTTP diagnostics and Telegram automatic startup with Core.
+
 ## [0.4.3] - 2026-12-03
 
 ### Fixed
