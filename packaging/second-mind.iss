@@ -87,9 +87,17 @@ begin
 end;
 
 procedure InitializeWizard();
+var
+  UninstallKey: String;
 begin
-  ExistingInstallation := FileExists(
-    ExpandConstant('{app}\second-mind-desktop\{#MyAppExeName}'));
+  { The application directory constant is not initialized when InitializeWizard
+    runs in silent mode. The stable Inno uninstall key is available at this point
+    and also distinguishes a normal update from an explicit repair of an
+    unregistered directory. }
+  UninstallKey :=
+    'Software\Microsoft\Windows\CurrentVersion\Uninstall\{C79AF758-B96B-40A0-AF5C-684274A3358B}_is1';
+  ExistingInstallation := RegKeyExists(HKCU, UninstallKey) or
+    RegKeyExists(HKLM, UninstallKey);
 end;
 
 function InitializeUninstall(): Boolean;

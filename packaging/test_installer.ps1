@@ -32,16 +32,25 @@ function Install-SecondMind(
     [bool]$RequireUpdater,
     [string]$Tasks = ""
 ) {
+    $InstallerLog = Join-Path $ResolvedTestRoot (
+        "installer-{0}.log" -f [Guid]::NewGuid().ToString("N")
+    )
     $process = Start-Process -FilePath $Installer -ArgumentList @(
         "/VERYSILENT",
         "/SUPPRESSMSGBOXES",
         "/NORESTART",
         "/CURRENTUSER",
         "/TASKS=$Tasks",
+        "/LOG=`"$InstallerLog`"",
         "/DIR=`"$InstallDir`""
     ) -PassThru -Wait -WindowStyle Hidden
     if ($process.ExitCode -ne 0) {
-        throw "Installer failed with exit code $($process.ExitCode)."
+        $Diagnostics = if (Test-Path -LiteralPath $InstallerLog) {
+            (Get-Content -LiteralPath $InstallerLog -Tail 80) -join [Environment]::NewLine
+        } else {
+            "Installer log was not created."
+        }
+        throw "Installer failed with exit code $($process.ExitCode).`n$Diagnostics"
     }
     $core = Join-Path $InstallDir "second-mind-core\second-mind-core.exe"
     $desktop = Join-Path $InstallDir "second-mind-desktop\second-mind-desktop.exe"

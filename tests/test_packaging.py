@@ -23,7 +23,16 @@ def test_in_place_update_preserves_shortcuts_and_autostart() -> None:
     assert "Check: ShouldCreateApplicationShortcuts" in installer
     assert "Result := (not ExistingInstallation) or IsRepairMode;" in installer
     assert "Check: ShouldApplyInitialOptions" in installer
+    assert "RegKeyExists(HKCU, UninstallKey)" in installer
+    assert "RegKeyExists(HKLM, UninstallKey)" in installer
+    assert "ExpandConstant('{app}" not in installer
     assert '"/TASKS=",' in updater
+
+    installer_test = (root / "packaging" / "test_installer.ps1").read_text(
+        encoding="utf-8"
+    )
+    assert '"/LOG=`"$InstallerLog`""' in installer_test
+    assert "Get-Content -LiteralPath $InstallerLog -Tail 80" in installer_test
 
 
 def test_frozen_core_bundles_proxy_and_tls_dependencies() -> None:
