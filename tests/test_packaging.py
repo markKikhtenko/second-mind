@@ -62,3 +62,11 @@ def test_frozen_core_bundles_locked_pyav_and_ffmpeg_runtime() -> None:
     assert '@("ogg", "wav", "mp3")' in packaged_test
     assert 'whisper_model = "small"' in packaged_test
     assert "/speech/transcribe" in packaged_test
+
+
+def test_ci_installs_dependencies_for_real_audio_tests() -> None:
+    workflow = (
+        Path(__file__).parents[1] / ".github" / "workflows" / "ci.yml"
+    ).read_text(encoding="utf-8")
+
+    assert '.[desktop,speech,dev]' in workflow
