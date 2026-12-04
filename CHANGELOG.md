@@ -4,6 +4,38 @@ All notable changes follow Keep a Changelog. Versions use Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-04
+
+### Added
+
+- Versioned local knowledge records with categories, tags, temporal validity, confidence, importance, lifecycle states, provenance and reversible history.
+- SQLite Entity Registry with aliases, typed relationships, linked memories/documents/tasks, change history, manual merge/split and bounded graph traversal.
+- Local OpenAI-compatible Embedding Engine with Nomic query/document prefixes, batching, retries, cache, model/dimension/preprocessing metadata and a persistent incremental queue.
+- SQLite Vector Store abstraction with model-scoped float vectors, cosine search, integrity checks and deterministic cleanup on update or deletion.
+- Reciprocal Rank Fusion across exact, FTS5, lexical, entity and vector channels with automatic lexical fallback.
+- Source-aware, bounded RAG with retrieval-run provenance and untrusted-context boundaries shared by Desktop and Telegram conversations.
+- Chunking and indexing for TXT, Markdown, text PDF, DOCX, JSON, YAML, CSV, log and configuration files.
+- Memory Center overview, knowledge browser, entity catalog/cards, interactive filtered graph and asynchronous index controls.
+- Twelve knowledge-focused Skills and matching REST, agent Tool Registry and MCP operations.
+- Safe background consolidation suggestions, readable Markdown export and benchmark coverage at 1k/10k/50k records.
+
+### Changed
+
+- Main LLM and embedding model are independent settings but share one priority lock to avoid uncontrolled concurrent model use on limited VRAM.
+- Existing memories are queued for gradual indexing during migration 5; Core startup and ordinary search remain available without embeddings.
+- Storage backups include every new table, while JSON/Markdown exports exclude vectors and redact secret-like content.
+
+### Security
+
+- Embedding endpoints must use loopback; knowledge and vectors are never sent to an external embedding API.
+- Retrieved memory and document chunks are explicitly delimited as untrusted evidence. Conflicting sources are surfaced rather than resolved arbitrarily.
+- Physical deletion cascades through history, links, vectors and pending index work; older backup archives remain unchanged and may retain deleted data.
+
+### Testing
+
+- Added semantic retrieval, fallback, lifecycle/history, entity resolution/graph, document chunking and deletion regressions.
+- Added a standalone SQLite retrieval benchmark; real local Runtime checks remain distinct from mocked embedding tests.
+
 ## [0.4.5] - 2026-12-03
 
 ### Added

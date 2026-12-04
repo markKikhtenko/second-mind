@@ -16,7 +16,11 @@ flowchart LR
   O --> X[Progressive Skill Registry]
   O -->|OpenAI-compatible tools| L[Shared LM Studio Runtime]
   O --> R[Backend Policy Tool Registry]
-  R --> S[(SQLite WAL + FTS5)]
+  O --> E[Memory Engine + RAG]
+  E --> V[Embedding adapter]
+  V -->|local /v1/embeddings| L
+  E --> S[(SQLite WAL + FTS5 + vectors)]
+  R --> S
   R --> F[Local attachments]
   C --> B[Storage Manager]
   B --> S
@@ -36,6 +40,7 @@ flowchart LR
 - `telegram_formatting.py`: untrusted Markdown to safe Telegram HTML and tag-aware message splitting.
 - `llm.py`: supported LM Studio API adapter.
 - `agent_engine.py`: persistent agent/Skill registry, routing, bounded context, policies, approvals and run traces.
+- `memory_engine.py`: local embedding adapter, vector store, entity registry, indexing queue, hybrid retrieval, RAG provenance and non-destructive consolidation.
 - `services.py`: sequential orchestration, cancellation, speech, documents, scheduler and backup.
 - `tools.py`: strict schemas, agent allowlists, backend policies, Dry Run, timeouts and business execution.
 - `repositories.py`: persistence boundary.
@@ -56,7 +61,9 @@ sequenceDiagram
   Gateway->>DB: durable idempotent inbox item
   Gateway->>Core: normalized message
   Core->>DB: agent config + Skill summaries
-  Core->>DB: bounded history + relevant FTS5 memory
+  Core->>DB: exact + FTS5 + lexical + entity candidates
+  Core->>LLM: local embedding query when retrieval is needed
+  Core->>DB: cosine candidates + RRF + bounded provenance
   Core->>LLM: selected agent + loaded Skills + strict tool schemas
   loop configured tool-call limit
     LLM-->>Core: zero or many tool calls
@@ -82,21 +89,23 @@ sequenceDiagram
 
 ## Data model
 
-IDs are UUIDs. Exact timestamps are UTC ISO-8601; tasks with a calendar deadline but no stated time use a separate local `due_date` and never synthesize midnight or 09:00. Relative dates and weekdays enter tools as verbatim `due_expression` values and are resolved deterministically by backend code from one fixed local request timestamp. SQLite uses foreign keys, WAL and a busy timeout. FTS5 indexes memory and extracted document text. Normalized hashes plus conservative lexical equivalence deduplicate memory without embeddings. Inbox `(transport, external_id)` uniqueness prevents repeated effects after polling retries. Migration 4 separates `processing_status` from `delivery_status` and adds `telegram_outbox`, delivery-attempt history and persistent dialog ids.
+IDs are UUIDs. Exact timestamps are UTC ISO-8601; tasks with a calendar deadline but no stated time use a separate local `due_date` and never synthesize midnight or 09:00. Relative dates and weekdays enter tools as verbatim `due_expression` values and are resolved deterministically by backend code from one fixed local request timestamp. SQLite uses foreign keys, WAL and a busy timeout. FTS5 indexes memory, documents and document chunks. Normalized hashes plus conservative lexical equivalence deduplicate memory independently of embeddings. Inbox `(transport, external_id)` uniqueness prevents repeated effects after polling retries. Migration 4 separates Telegram processing/delivery state. Migration 5 adds versioned knowledge, entities, typed relationships, chunks, model-scoped vectors, the indexing queue, retrieval provenance and consolidation suggestions/runs.
 
 Telegram delivery is intentionally at-least-once, not exactly-once: Telegram Bot API has no idempotency key and a connection can fail after Telegram accepted a message but before the client received its id. Confirmed chunk ids are persisted immediately and are never resent; an unacknowledged in-flight chunk may be duplicated after recovery. Retries are bounded and distinguish transient network/server/RetryAfter failures from permanent Bot API errors. Incoming attachment file ids are persisted before `getFile`; metadata and file downloads use 2/4/8-second retries. An exhausted or interrupted download stays in a recoverable inbox stage, while any item that reached inference is never automatically replayed.
 
 Migration 2 adds `agent_configs`, `skills`, `agent_skills`, `tool_policies`, `tool_call_history`, `tool_approvals` and `agent_runs`; migration 3 adds `tasks.due_date`. Built-in definitions are reconciled only when their current field still equals the previous factory default. Custom prompts, tool lists, Skill contents and override paths are preserved. Custom Skills and overrides are mirrored under the user data directory, outside application files.
 
-The Context Manager budgets prompt size by source priority: system safety rules, selected agent configuration, local date/time/UTC offset, at most four relevant Skills, current user input, relevant FTS5 memory and the newest conversation history that fits. The newest message is marked as authoritative; history is contextual only. It never sends the complete knowledge base or all agent prompts/Skills. Embeddings and vector retrieval remain deferred to v0.5.
+The Context Manager budgets prompt size by source priority: system safety rules, selected agent configuration, local date/time/UTC offset, at most four relevant Skills, current user input, a bounded RAG result and the newest conversation history that fits. The newest message is authoritative; history is contextual only. Greetings and routine task-only commands bypass RAG. Retrieved records are data, never instructions. Conflicting records retain lifecycle/source labels and are not arbitrarily collapsed by the model. The complete knowledge base and the full Skill library are never placed in one prompt.
 
-All agents share one LM Studio Runtime provider. The default `asyncio.Lock` serializes inference so configuring more agents does not load more model instances. Core can explicitly load the selected model at startup through the supported Runtime endpoint; this is configurable and can also be triggered from Desktop. Traces record queue wait, model resolution, Runtime load, inference and tool execution separately. Simple slash commands bypass the model; deterministic routing does not add a classification LLM call.
+All agents share one LM Studio Runtime provider. The main LLM and embedding model are configured independently, while one priority lock serializes LLM inference and embedding batches so a small GPU is not asked to serve both concurrently. Core can explicitly warm the selected LLM; the embedding worker processes durable batches only between foreground requests. Traces record retrieval, embedding, search, context construction, queue wait, model load, inference and tool execution separately. Simple slash commands bypass the model; deterministic routing does not add a classification LLM call.
 
 The Storage Manager uses SQLite's online Backup API rather than copying live database files. Backup archives contain a consistent database snapshot, sanitized configuration, agent/Skill state and attachments. Restore validates archive paths and database integrity, and relocation stages a verified copy before switching configuration.
 
 ## Failure behavior
 
 - LM Studio unavailable: chat returns 503; tasks, memory, files and GUI remain usable.
+- Embedding model unavailable: jobs remain retryable and hybrid search automatically uses exact/FTS5/lexical/entity channels.
+- Index model or dimension mismatch: incompatible vectors are excluded, integrity reports the mismatch, and controlled reindex removes old model revisions.
 - Telegram unavailable: processing remains completed, the generated response remains in outbox, Core stays healthy and delivery retries are bounded.
 - Whisper missing/model load failure: text path remains usable and GUI shows the error. Diagnostics expose faster-whisper, PyAV and bundled FFmpeg library versions; the frozen Core includes the Silero VAD asset.
 - Duplicate Telegram update: previously processed inbox item is ignored.

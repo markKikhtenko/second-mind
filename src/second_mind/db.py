@@ -318,6 +318,281 @@ MIGRATIONS: list[tuple[int, str]] = [
         );
         """,
     ),
+    (
+        5,
+        """
+        ALTER TABLE memories ADD COLUMN normalized_content TEXT NOT NULL DEFAULT '';
+        ALTER TABLE memories ADD COLUMN category TEXT NOT NULL DEFAULT 'general';
+        ALTER TABLE memories ADD COLUMN tags_json TEXT NOT NULL DEFAULT '[]';
+        ALTER TABLE memories ADD COLUMN occurred_at TEXT;
+        ALTER TABLE memories ADD COLUMN valid_from TEXT;
+        ALTER TABLE memories ADD COLUMN valid_to TEXT;
+        ALTER TABLE memories ADD COLUMN confidence REAL NOT NULL DEFAULT 1.0;
+        ALTER TABLE memories ADD COLUMN importance REAL NOT NULL DEFAULT 0.5;
+        ALTER TABLE memories ADD COLUMN status TEXT NOT NULL DEFAULT 'current';
+        ALTER TABLE memories ADD COLUMN version INTEGER NOT NULL DEFAULT 1;
+        ALTER TABLE memories ADD COLUMN superseded_by TEXT;
+        UPDATE memories SET normalized_content=lower(trim(content))
+            WHERE normalized_content='';
+        CREATE INDEX IF NOT EXISTS idx_memories_status_kind
+            ON memories(status, kind, updated_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_memories_category
+            ON memories(category, status, updated_at DESC);
+
+        CREATE TABLE IF NOT EXISTS memory_versions (
+            id TEXT PRIMARY KEY,
+            memory_id TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+            version INTEGER NOT NULL,
+            kind TEXT NOT NULL,
+            content TEXT NOT NULL,
+            normalized_content TEXT NOT NULL,
+            category TEXT NOT NULL,
+            tags_json TEXT NOT NULL DEFAULT '[]',
+            source TEXT NOT NULL,
+            source_ref TEXT,
+            metadata_json TEXT NOT NULL DEFAULT '{}',
+            occurred_at TEXT,
+            valid_from TEXT,
+            valid_to TEXT,
+            confidence REAL NOT NULL,
+            importance REAL NOT NULL,
+            status TEXT NOT NULL,
+            superseded_by TEXT,
+            changed_at TEXT NOT NULL,
+            change_reason TEXT NOT NULL DEFAULT 'update'
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_memory_versions_number
+            ON memory_versions(memory_id, version);
+
+        CREATE TABLE IF NOT EXISTS entities (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            normalized_name TEXT NOT NULL,
+            entity_type TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            attributes_json TEXT NOT NULL DEFAULT '{}',
+            status TEXT NOT NULL DEFAULT 'active',
+            merged_into TEXT REFERENCES entities(id) ON DELETE SET NULL,
+            confidence REAL NOT NULL DEFAULT 1.0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_entities_name_type
+            ON entities(normalized_name, entity_type, status);
+        CREATE TABLE IF NOT EXISTS entity_aliases (
+            id TEXT PRIMARY KEY,
+            entity_id TEXT NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+            alias TEXT NOT NULL,
+            normalized_alias TEXT NOT NULL,
+            source TEXT NOT NULL DEFAULT 'user',
+            confidence REAL NOT NULL DEFAULT 1.0,
+            created_at TEXT NOT NULL,
+            UNIQUE(entity_id, normalized_alias)
+        );
+        CREATE INDEX IF NOT EXISTS idx_entity_alias_lookup
+            ON entity_aliases(normalized_alias);
+        CREATE TABLE IF NOT EXISTS entity_versions (
+            id TEXT PRIMARY KEY,
+            entity_id TEXT NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+            version INTEGER NOT NULL,
+            snapshot_json TEXT NOT NULL,
+            changed_at TEXT NOT NULL,
+            change_reason TEXT NOT NULL DEFAULT 'update'
+        );
+        CREATE INDEX IF NOT EXISTS idx_entity_versions_entity
+            ON entity_versions(entity_id, version DESC);
+        CREATE TABLE IF NOT EXISTS entity_relationships (
+            id TEXT PRIMARY KEY,
+            source_entity_id TEXT NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+            target_entity_id TEXT NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+            relationship_type TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            source_memory_id TEXT REFERENCES memories(id) ON DELETE SET NULL,
+            confidence REAL NOT NULL DEFAULT 1.0,
+            status TEXT NOT NULL DEFAULT 'current',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            CHECK(source_entity_id <> target_entity_id),
+            UNIQUE(source_entity_id, target_entity_id, relationship_type)
+        );
+        CREATE INDEX IF NOT EXISTS idx_entity_rel_source
+            ON entity_relationships(source_entity_id, relationship_type, status);
+        CREATE INDEX IF NOT EXISTS idx_entity_rel_target
+            ON entity_relationships(target_entity_id, relationship_type, status);
+        CREATE TABLE IF NOT EXISTS memory_entities (
+            memory_id TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+            entity_id TEXT NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+            role TEXT NOT NULL DEFAULT 'subject',
+            confidence REAL NOT NULL DEFAULT 1.0,
+            PRIMARY KEY(memory_id, entity_id, role)
+        );
+        CREATE INDEX IF NOT EXISTS idx_memory_entities_entity
+            ON memory_entities(entity_id, memory_id);
+        CREATE TABLE IF NOT EXISTS memory_projects (
+            memory_id TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+            project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+            PRIMARY KEY(memory_id, project_id)
+        );
+        CREATE TABLE IF NOT EXISTS document_entities (
+            document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+            entity_id TEXT NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+            PRIMARY KEY(document_id, entity_id)
+        );
+        CREATE TABLE IF NOT EXISTS task_entities (
+            task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+            entity_id TEXT NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+            PRIMARY KEY(task_id, entity_id)
+        );
+
+        ALTER TABLE documents ADD COLUMN metadata_json TEXT NOT NULL DEFAULT '{}';
+        ALTER TABLE documents ADD COLUMN updated_at TEXT;
+        UPDATE documents SET updated_at=created_at WHERE updated_at IS NULL;
+        CREATE TABLE IF NOT EXISTS document_chunks (
+            id TEXT PRIMARY KEY,
+            document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+            chunk_index INTEGER NOT NULL,
+            content TEXT NOT NULL,
+            content_hash TEXT NOT NULL,
+            page_number INTEGER,
+            section TEXT,
+            token_estimate INTEGER NOT NULL DEFAULT 0,
+            metadata_json TEXT NOT NULL DEFAULT '{}',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE(document_id, chunk_index)
+        );
+        CREATE INDEX IF NOT EXISTS idx_document_chunks_document
+            ON document_chunks(document_id, chunk_index);
+        CREATE VIRTUAL TABLE IF NOT EXISTS document_chunk_fts USING fts5(
+            content, section, content='document_chunks', content_rowid='rowid'
+        );
+        CREATE TRIGGER IF NOT EXISTS document_chunk_ai AFTER INSERT ON document_chunks BEGIN
+            INSERT INTO document_chunk_fts(rowid,content,section)
+            VALUES(new.rowid,new.content,coalesce(new.section,''));
+        END;
+        CREATE TRIGGER IF NOT EXISTS document_chunk_ad AFTER DELETE ON document_chunks BEGIN
+            INSERT INTO document_chunk_fts(document_chunk_fts,rowid,content,section)
+            VALUES('delete',old.rowid,old.content,coalesce(old.section,''));
+        END;
+        CREATE TRIGGER IF NOT EXISTS document_chunk_au AFTER UPDATE ON document_chunks BEGIN
+            INSERT INTO document_chunk_fts(document_chunk_fts,rowid,content,section)
+            VALUES('delete',old.rowid,old.content,coalesce(old.section,''));
+            INSERT INTO document_chunk_fts(rowid,content,section)
+            VALUES(new.rowid,new.content,coalesce(new.section,''));
+        END;
+
+        CREATE TABLE IF NOT EXISTS embeddings (
+            owner_type TEXT NOT NULL,
+            owner_id TEXT NOT NULL,
+            model TEXT NOT NULL,
+            model_revision TEXT NOT NULL DEFAULT '',
+            dimension INTEGER NOT NULL,
+            preprocessing_version TEXT NOT NULL,
+            text_hash TEXT NOT NULL,
+            vector_blob BLOB NOT NULL,
+            vector_norm REAL NOT NULL,
+            indexed_at TEXT NOT NULL,
+            metadata_json TEXT NOT NULL DEFAULT '{}',
+            PRIMARY KEY(owner_type, owner_id, model, preprocessing_version)
+        );
+        CREATE INDEX IF NOT EXISTS idx_embeddings_model_owner
+            ON embeddings(model, preprocessing_version, owner_type);
+        CREATE TABLE IF NOT EXISTS embedding_jobs (
+            owner_type TEXT NOT NULL,
+            owner_id TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'pending',
+            attempts INTEGER NOT NULL DEFAULT 0,
+            next_attempt_at TEXT NOT NULL,
+            last_error TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY(owner_type, owner_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_embedding_jobs_due
+            ON embedding_jobs(status, next_attempt_at, created_at);
+        INSERT OR IGNORE INTO embedding_jobs(owner_type,owner_id,status,next_attempt_at,created_at,updated_at)
+            SELECT 'memory',id,'pending',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP
+            FROM memories WHERE status <> 'archived';
+        CREATE TRIGGER IF NOT EXISTS memory_embedding_ai AFTER INSERT ON memories BEGIN
+            INSERT INTO embedding_jobs(owner_type,owner_id,status,next_attempt_at,created_at,updated_at)
+            VALUES('memory',new.id,'pending',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
+            ON CONFLICT(owner_type,owner_id) DO UPDATE SET
+                status='pending',attempts=0,next_attempt_at=CURRENT_TIMESTAMP,last_error=NULL,
+                updated_at=CURRENT_TIMESTAMP;
+        END;
+        CREATE TRIGGER IF NOT EXISTS memory_embedding_au AFTER UPDATE OF content,status ON memories BEGIN
+            DELETE FROM embeddings WHERE owner_type='memory' AND owner_id=new.id;
+            INSERT INTO embedding_jobs(owner_type,owner_id,status,next_attempt_at,created_at,updated_at)
+            VALUES('memory',new.id,'pending',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
+            ON CONFLICT(owner_type,owner_id) DO UPDATE SET
+                status='pending',attempts=0,next_attempt_at=CURRENT_TIMESTAMP,last_error=NULL,
+                updated_at=CURRENT_TIMESTAMP;
+        END;
+        CREATE TRIGGER IF NOT EXISTS memory_embedding_ad AFTER DELETE ON memories BEGIN
+            DELETE FROM embeddings WHERE owner_type='memory' AND owner_id=old.id;
+            DELETE FROM embedding_jobs WHERE owner_type='memory' AND owner_id=old.id;
+        END;
+        CREATE TRIGGER IF NOT EXISTS chunk_embedding_ai AFTER INSERT ON document_chunks BEGIN
+            INSERT INTO embedding_jobs(owner_type,owner_id,status,next_attempt_at,created_at,updated_at)
+            VALUES('document_chunk',new.id,'pending',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
+            ON CONFLICT(owner_type,owner_id) DO UPDATE SET
+                status='pending',attempts=0,next_attempt_at=CURRENT_TIMESTAMP,last_error=NULL,
+                updated_at=CURRENT_TIMESTAMP;
+        END;
+        CREATE TRIGGER IF NOT EXISTS chunk_embedding_au AFTER UPDATE OF content ON document_chunks BEGIN
+            DELETE FROM embeddings WHERE owner_type='document_chunk' AND owner_id=new.id;
+            INSERT INTO embedding_jobs(owner_type,owner_id,status,next_attempt_at,created_at,updated_at)
+            VALUES('document_chunk',new.id,'pending',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
+            ON CONFLICT(owner_type,owner_id) DO UPDATE SET
+                status='pending',attempts=0,next_attempt_at=CURRENT_TIMESTAMP,last_error=NULL,
+                updated_at=CURRENT_TIMESTAMP;
+        END;
+        CREATE TRIGGER IF NOT EXISTS chunk_embedding_ad AFTER DELETE ON document_chunks BEGIN
+            DELETE FROM embeddings WHERE owner_type='document_chunk' AND owner_id=old.id;
+            DELETE FROM embedding_jobs WHERE owner_type='document_chunk' AND owner_id=old.id;
+        END;
+
+        CREATE TABLE IF NOT EXISTS retrieval_runs (
+            id TEXT PRIMARY KEY,
+            conversation_id TEXT,
+            query TEXT NOT NULL,
+            mode TEXT NOT NULL,
+            results_json TEXT NOT NULL DEFAULT '[]',
+            context_text TEXT NOT NULL DEFAULT '',
+            result_count INTEGER NOT NULL DEFAULT 0,
+            used_count INTEGER NOT NULL DEFAULT 0,
+            context_chars INTEGER NOT NULL DEFAULT 0,
+            embedding_ms INTEGER NOT NULL DEFAULT 0,
+            search_ms INTEGER NOT NULL DEFAULT 0,
+            context_ms INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_retrieval_runs_conversation
+            ON retrieval_runs(conversation_id, created_at DESC);
+        CREATE TABLE IF NOT EXISTS consolidation_suggestions (
+            id TEXT PRIMARY KEY,
+            suggestion_type TEXT NOT NULL,
+            subject_ids_json TEXT NOT NULL,
+            payload_json TEXT NOT NULL DEFAULT '{}',
+            status TEXT NOT NULL DEFAULT 'pending',
+            created_at TEXT NOT NULL,
+            resolved_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_consolidation_status
+            ON consolidation_suggestions(status, created_at DESC);
+        CREATE TABLE IF NOT EXISTS memory_consolidation_runs (
+            id TEXT PRIMARY KEY,
+            processed_count INTEGER NOT NULL DEFAULT 0,
+            suggestion_count INTEGER NOT NULL DEFAULT 0,
+            duration_ms INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL,
+            error TEXT,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_memory_consolidation_runs_created
+            ON memory_consolidation_runs(created_at DESC);
+        """,
+    ),
 ]
 
 
@@ -343,11 +618,22 @@ class Database:
             applied = {
                 row[0] for row in connection.execute("SELECT version FROM schema_migrations")
             }
+            upgrading_memory_engine = 5 not in applied
             for version, script in MIGRATIONS:
                 if version not in applied:
                     connection.executescript(script)
                     connection.execute(
                         "INSERT INTO schema_migrations(version) VALUES (?)", (version,)
+                    )
+            if upgrading_memory_engine:
+                # SQLite's built-in lower() only case-folds ASCII. Complete the one-time
+                # migration in Python so Cyrillic and other Unicode knowledge is normalized
+                # exactly like newly created records without adding startup work thereafter.
+                for row in connection.execute("SELECT id,content FROM memories").fetchall():
+                    normalized = " ".join(str(row["content"]).casefold().replace("ё", "е").split())
+                    connection.execute(
+                        "UPDATE memories SET normalized_content=? WHERE id=?",
+                        (normalized, row["id"]),
                     )
             connection.commit()
 

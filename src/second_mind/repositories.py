@@ -180,8 +180,24 @@ class MemoryRepository:
 
     @staticmethod
     def content_hash(content: str) -> str:
-        normalized = " ".join(content.casefold().split())
+        normalized = MemoryRepository.normalize_content(content)
         return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def normalize_content(content: str) -> str:
+        return " ".join(content.casefold().replace("ё", "е").split())
+
+    @staticmethod
+    def _time(value: Any) -> str | None:
+        if value is None:
+            return None
+        if isinstance(value, datetime):
+            return value.astimezone(UTC).isoformat() if value.tzinfo else value.isoformat()
+        return str(value)
+
+    @staticmethod
+    def _decode_memory(row: dict[str, Any] | None) -> dict[str, Any] | None:
+        return _decode(row, ("metadata_json", "tags_json"))
 
     @staticmethod
     def meaning_tokens(content: str) -> set[str]:
@@ -294,8 +310,10 @@ class MemoryRepository:
                 return str(equivalent[0])
             connection.execute(
                 """INSERT INTO memories
-                (id,kind,content,content_hash,source,source_ref,metadata_json,created_at,updated_at)
-                VALUES (?,?,?,?,?,?,?,?,?)""",
+                (id,kind,content,content_hash,source,source_ref,metadata_json,created_at,updated_at,
+                 normalized_content,category,tags_json,occurred_at,valid_from,valid_to,
+                 confidence,importance,status,version)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1)""",
                 (
                     memory_id,
                     value.kind,
@@ -306,22 +324,95 @@ class MemoryRepository:
                     _json(value.metadata),
                     now,
                     now,
+                    self.normalize_content(value.content),
+                    value.category.strip(),
+                    _json(sorted({tag.strip() for tag in value.tags if tag.strip()})),
+                    self._time(value.occurred_at),
+                    self._time(value.valid_from),
+                    self._time(value.valid_to),
+                    value.confidence,
+                    value.importance,
+                    value.status,
                 ),
             )
+            for entity_id in dict.fromkeys(value.entity_ids):
+                connection.execute(
+                    "INSERT OR IGNORE INTO memory_entities(memory_id,entity_id) VALUES(?,?)",
+                    (memory_id, entity_id),
+                )
+            for project_id in dict.fromkeys(value.project_ids):
+                connection.execute(
+                    "INSERT OR IGNORE INTO memory_projects(memory_id,project_id) VALUES(?,?)",
+                    (memory_id, project_id),
+                )
             return memory_id
 
         actual_id = await self.db.run(insert)
         return await self.get(actual_id)  # type: ignore[return-value]
 
     async def get(self, memory_id: str) -> dict[str, Any] | None:
-        return _decode(
+        result = self._decode_memory(
             await self.db.fetch_one("SELECT * FROM memories WHERE id=?", (memory_id,)),
-            ("metadata_json",),
         )
+        if result is None:
+            return None
+        result["entity_ids"] = [
+            row["entity_id"]
+            for row in await self.db.fetch_all(
+                "SELECT entity_id FROM memory_entities WHERE memory_id=? ORDER BY entity_id",
+                (memory_id,),
+            )
+        ]
+        result["project_ids"] = [
+            row["project_id"]
+            for row in await self.db.fetch_all(
+                "SELECT project_id FROM memory_projects WHERE memory_id=? ORDER BY project_id",
+                (memory_id,),
+            )
+        ]
+        return result
 
     async def search(
-        self, query: str = "", kind: str | None = None, limit: int = 20
+        self,
+        query: str = "",
+        kind: str | None = None,
+        limit: int = 20,
+        *,
+        status: str | None = None,
+        category: str | None = None,
+        entity_id: str | None = None,
+        source: str | None = None,
+        date_from: str | None = None,
+        date_to: str | None = None,
+        include_archived: bool = False,
     ) -> list[dict[str, Any]]:
+        filters: list[str] = []
+        filter_params: list[Any] = []
+        if kind:
+            filters.append("m.kind=?")
+            filter_params.append(kind)
+        if status:
+            filters.append("m.status=?")
+            filter_params.append(status)
+        elif not include_archived:
+            filters.append("m.status<>'archived'")
+        if category:
+            filters.append("m.category=?")
+            filter_params.append(category)
+        if source:
+            filters.append("m.source=?")
+            filter_params.append(source)
+        if date_from:
+            filters.append("date(COALESCE(m.occurred_at,m.created_at))>=date(?)")
+            filter_params.append(date_from)
+        if date_to:
+            filters.append("date(COALESCE(m.occurred_at,m.created_at))<=date(?)")
+            filter_params.append(date_to)
+        if entity_id:
+            filters.append(
+                "EXISTS(SELECT 1 FROM memory_entities me WHERE me.memory_id=m.id AND me.entity_id=?)"
+            )
+            filter_params.append(entity_id)
         if query.strip():
             tokens = [token.replace('"', "") for token in query.split() if token]
             fts_query = " OR ".join(f'"{token}"*' for token in tokens)
@@ -331,45 +422,155 @@ class MemoryRepository:
                      JOIN memories m ON m.rowid=f.rowid
                      WHERE memory_fts MATCH ?"""
             params: list[Any] = [fts_query]
-            if kind:
-                sql += " AND m.kind=?"
-                params.append(kind)
+            if filters:
+                sql += " AND " + " AND ".join(filters)
+                params.extend(filter_params)
             sql += " ORDER BY bm25(memory_fts), m.updated_at DESC LIMIT ?"
             params.append(limit)
             try:
                 rows = await self.db.fetch_all(sql, params)
             except sqlite3.OperationalError:
                 rows = await self.db.fetch_all(
-                    "SELECT * FROM memories WHERE content LIKE ? ORDER BY updated_at DESC LIMIT ?",
-                    (f"%{query}%", limit),
+                    "SELECT m.* FROM memories m WHERE m.content LIKE ?"
+                    + (" AND " + " AND ".join(filters) if filters else "")
+                    + " ORDER BY m.updated_at DESC LIMIT ?",
+                    (f"%{query}%", *filter_params, limit),
                 )
         else:
-            if kind:
-                rows = await self.db.fetch_all(
-                    "SELECT * FROM memories WHERE kind=? ORDER BY updated_at DESC LIMIT ?",
-                    (kind, limit),
-                )
-            else:
-                rows = await self.db.fetch_all(
-                    "SELECT * FROM memories ORDER BY updated_at DESC LIMIT ?", (limit,)
-                )
-        return [_decode(row, ("metadata_json",)) or {} for row in rows]
+            sql = "SELECT m.* FROM memories m"
+            if filters:
+                sql += " WHERE " + " AND ".join(filters)
+            rows = await self.db.fetch_all(
+                sql + " ORDER BY m.updated_at DESC LIMIT ?", (*filter_params, limit)
+            )
+        return [self._decode_memory(row) or {} for row in rows]
 
     async def update(self, memory_id: str, value: MemoryUpdate) -> dict[str, Any] | None:
         changes = value.model_dump(exclude_unset=True)
+        entity_ids = changes.pop("entity_ids", None)
+        project_ids = changes.pop("project_ids", None)
+        reason = changes.pop("change_reason", None) or "update"
         if "metadata" in changes:
             changes["metadata_json"] = _json(changes.pop("metadata"))
+        if "tags" in changes:
+            tags = changes.pop("tags") or []
+            changes["tags_json"] = _json(sorted({tag.strip() for tag in tags if tag.strip()}))
         if "content" in changes:
             changes["content"] = changes["content"].strip()
             changes["content_hash"] = self.content_hash(changes["content"])
-        if not changes:
+            changes["normalized_content"] = self.normalize_content(changes["content"])
+        for field in ("occurred_at", "valid_from", "valid_to"):
+            if field in changes:
+                changes[field] = self._time(changes[field])
+        if not changes and entity_ids is None and project_ids is None:
             return await self.get(memory_id)
-        changes["updated_at"] = utcnow()
-        assignments = ",".join(f"{key}=?" for key in changes)
-        await self.db.execute(
-            f"UPDATE memories SET {assignments} WHERE id=?", (*changes.values(), memory_id)
-        )
+
+        def mutate(connection: sqlite3.Connection) -> bool:
+            current = connection.execute(
+                "SELECT * FROM memories WHERE id=?", (memory_id,)
+            ).fetchone()
+            if not current:
+                return False
+            old = dict(current)
+            connection.execute(
+                """INSERT OR IGNORE INTO memory_versions
+                (id,memory_id,version,kind,content,normalized_content,category,tags_json,
+                 source,source_ref,metadata_json,occurred_at,valid_from,valid_to,confidence,
+                 importance,status,superseded_by,changed_at,change_reason)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    new_id(), memory_id, old["version"], old["kind"], old["content"],
+                    old["normalized_content"], old["category"], old["tags_json"],
+                    old["source"], old["source_ref"], old["metadata_json"],
+                    old["occurred_at"], old["valid_from"], old["valid_to"],
+                    old["confidence"], old["importance"], old["status"],
+                    old["superseded_by"], utcnow(), reason,
+                ),
+            )
+            update_values = dict(changes)
+            update_values["version"] = int(old["version"]) + 1
+            update_values["updated_at"] = utcnow()
+            assignments = ",".join(f"{key}=?" for key in update_values)
+            connection.execute(
+                f"UPDATE memories SET {assignments} WHERE id=?",
+                (*update_values.values(), memory_id),
+            )
+            if entity_ids is not None:
+                connection.execute("DELETE FROM memory_entities WHERE memory_id=?", (memory_id,))
+                for entity_id in dict.fromkeys(entity_ids):
+                    connection.execute(
+                        "INSERT INTO memory_entities(memory_id,entity_id) VALUES(?,?)",
+                        (memory_id, entity_id),
+                    )
+            if project_ids is not None:
+                connection.execute("DELETE FROM memory_projects WHERE memory_id=?", (memory_id,))
+                for project_id in dict.fromkeys(project_ids):
+                    connection.execute(
+                        "INSERT INTO memory_projects(memory_id,project_id) VALUES(?,?)",
+                        (memory_id, project_id),
+                    )
+            return True
+
+        if not await self.db.run(mutate):
+            return None
         return await self.get(memory_id)
+
+    async def archive(self, memory_id: str, reason: str = "archive") -> dict[str, Any] | None:
+        return await self.update(
+            memory_id, MemoryUpdate(status="archived", change_reason=reason)
+        )
+
+    async def history(self, memory_id: str) -> list[dict[str, Any]]:
+        rows = await self.db.fetch_all(
+            "SELECT * FROM memory_versions WHERE memory_id=? ORDER BY version DESC",
+            (memory_id,),
+        )
+        return [
+            _decode(row, ("metadata_json", "tags_json")) or {}
+            for row in rows
+        ]
+
+    async def restore(self, memory_id: str, version: int) -> dict[str, Any] | None:
+        row = await self.db.fetch_one(
+            "SELECT * FROM memory_versions WHERE memory_id=? AND version=?",
+            (memory_id, version),
+        )
+        if not row:
+            return None
+        return await self.update(
+            memory_id,
+            MemoryUpdate(
+                content=row["content"],
+                kind=row["kind"],
+                metadata=json.loads(row["metadata_json"]),
+                category=row["category"],
+                tags=json.loads(row["tags_json"]),
+                occurred_at=row["occurred_at"],
+                valid_from=row["valid_from"],
+                valid_to=row["valid_to"],
+                confidence=row["confidence"],
+                importance=row["importance"],
+                status=row["status"],
+                change_reason=f"restore:{version}",
+            ),
+        )
+
+    async def stats(self) -> dict[str, Any]:
+        row = await self.db.fetch_one(
+            """SELECT COUNT(*) AS total,
+            SUM(status='current') AS current_count,
+            SUM(status='needs_clarification') AS clarification_count,
+            SUM(status='outdated') AS outdated_count,
+            SUM(status='archived') AS archived_count
+            FROM memories"""
+        )
+        return row or {
+            "total": 0,
+            "current_count": 0,
+            "clarification_count": 0,
+            "outdated_count": 0,
+            "archived_count": 0,
+        }
 
     async def delete(self, memory_id: str) -> bool:
         return bool(await self.db.execute("DELETE FROM memories WHERE id=?", (memory_id,)))
@@ -1073,6 +1274,7 @@ class DocumentRepository:
         sha256: str,
         extracted_text: str,
         source: str = "upload",
+        metadata: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         document_id = new_id()
 
@@ -1084,8 +1286,9 @@ class DocumentRepository:
                 return str(existing[0])
             connection.execute(
                 """INSERT INTO documents
-                (id,filename,media_type,storage_path,sha256,extracted_text,status,source,created_at)
-                VALUES (?,?,?,?,?,?,'indexed',?,?)""",
+                (id,filename,media_type,storage_path,sha256,extracted_text,status,source,
+                 created_at,updated_at,metadata_json)
+                VALUES (?,?,?,?,?,?,'indexed',?,?,?,?)""",
                 (
                     document_id,
                     filename,
@@ -1095,6 +1298,8 @@ class DocumentRepository:
                     extracted_text,
                     source,
                     utcnow(),
+                    utcnow(),
+                    _json(metadata or {}),
                 ),
             )
             return document_id
@@ -1103,7 +1308,10 @@ class DocumentRepository:
         return await self.get(actual_id)  # type: ignore[return-value]
 
     async def get(self, document_id: str) -> dict[str, Any] | None:
-        return await self.db.fetch_one("SELECT * FROM documents WHERE id=?", (document_id,))
+        return _decode(
+            await self.db.fetch_one("SELECT * FROM documents WHERE id=?", (document_id,)),
+            ("metadata_json",),
+        )
 
     async def list(self, limit: int = 100) -> list[dict[str, Any]]:
         return await self.db.fetch_all(
@@ -1133,6 +1341,77 @@ class DocumentRepository:
                 WHERE extracted_text LIKE ? OR filename LIKE ? ORDER BY created_at DESC LIMIT ?""",
                 (f"%{query}%", f"%{query}%", limit),
             )
+
+    async def replace_chunks(
+        self, document_id: str, chunks: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        now = utcnow()
+
+        def replace(connection: sqlite3.Connection) -> None:
+            connection.execute("DELETE FROM document_chunks WHERE document_id=?", (document_id,))
+            for index, chunk in enumerate(chunks):
+                content = str(chunk.get("content") or "").strip()
+                if not content:
+                    continue
+                connection.execute(
+                    """INSERT INTO document_chunks
+                    (id,document_id,chunk_index,content,content_hash,page_number,section,
+                     token_estimate,metadata_json,created_at,updated_at)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+                    (
+                        new_id(),
+                        document_id,
+                        index,
+                        content,
+                        hashlib.sha256(content.encode("utf-8")).hexdigest(),
+                        chunk.get("page_number"),
+                        chunk.get("section"),
+                        max(1, len(content) // 4),
+                        _json(chunk.get("metadata") or {}),
+                        now,
+                        now,
+                    ),
+                )
+            connection.execute(
+                "UPDATE documents SET status='indexed',updated_at=? WHERE id=?",
+                (now, document_id),
+            )
+
+        await self.db.run(replace)
+        return await self.chunks(document_id, 10_000)
+
+    async def chunks(self, document_id: str, limit: int = 500) -> list[dict[str, Any]]:
+        rows = await self.db.fetch_all(
+            """SELECT * FROM document_chunks WHERE document_id=?
+            ORDER BY chunk_index LIMIT ?""",
+            (document_id, limit),
+        )
+        return [_decode(row, ("metadata_json",)) or {} for row in rows]
+
+    async def search_chunks(self, query: str, limit: int = 20) -> list[dict[str, Any]]:
+        tokens = [token.replace('"', "") for token in query.split() if token]
+        if not tokens:
+            return []
+        fts_query = " OR ".join(f'"{token}"*' for token in tokens)
+        try:
+            rows = await self.db.fetch_all(
+                """SELECT c.*,d.filename,d.source AS document_source,
+                snippet(document_chunk_fts,0,'[',']',' … ',32) AS excerpt
+                FROM document_chunk_fts f
+                JOIN document_chunks c ON c.rowid=f.rowid
+                JOIN documents d ON d.id=c.document_id
+                WHERE document_chunk_fts MATCH ? ORDER BY bm25(document_chunk_fts) LIMIT ?""",
+                (fts_query, limit),
+            )
+        except sqlite3.OperationalError:
+            rows = await self.db.fetch_all(
+                """SELECT c.*,d.filename,d.source AS document_source,
+                substr(c.content,1,700) AS excerpt FROM document_chunks c
+                JOIN documents d ON d.id=c.document_id
+                WHERE c.content LIKE ? ORDER BY c.updated_at DESC LIMIT ?""",
+                (f"%{query}%", limit),
+            )
+        return [_decode(row, ("metadata_json",)) or {} for row in rows]
 
     async def delete(self, document_id: str) -> dict[str, Any] | None:
         row = await self.get(document_id)

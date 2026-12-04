@@ -4,9 +4,9 @@ Second Mind is a local-first personal AI assistant for Windows. It combines an i
 
 [Русская документация](README.md) · [Architecture](docs/architecture.md) · [Storage](docs/storage.md) · [Roadmap](ROADMAP.md) · [Security](SECURITY.md)
 
-## Version 0.4.5
+## Version 0.5.0
 
-Version 0.4.5 adds durable Telegram inbox/outbox recovery, 2/4/8-second network retries, safe Telegram HTML rendering, HTTP/SOCKS5 proxy settings, a compatible Whisper/PyAV runtime and in-place updates that preserve user shortcuts and autostart state.
+Version 0.5.0 adds a local Memory Engine, independent embeddings, hybrid retrieval, source-aware RAG, an entity registry and knowledge graph, reversible knowledge history, document chunk indexing and Memory Center.
 
 | Dark | Light |
 | --- | --- |
@@ -17,6 +17,11 @@ Version 0.4.5 adds durable Telegram inbox/outbox recovery, 2/4/8-second network 
 | ![Telegram in dark theme](docs/screenshots/telegram-dark.png) | ![Telegram in light theme](docs/screenshots/telegram-light.png) |
 | ![Telegram settings in dark theme](docs/screenshots/telegram-settings-dark.png) | ![Telegram settings in light theme](docs/screenshots/telegram-settings-light.png) |
 
+| Memory Center | Knowledge graph |
+| --- | --- |
+| ![Memory Center](docs/screenshots/v0.5.0/memory-center.png) | ![Knowledge graph](docs/screenshots/v0.5.0/knowledge-graph.png) |
+| ![Entity card](docs/screenshots/v0.5.0/entity-card.png) | ![Embedding settings](docs/screenshots/v0.5.0/embedding-settings.png) |
+
 ## Highlights
 
 - Grouped, collapsible navigation and a compact live Core indicator.
@@ -24,7 +29,12 @@ Version 0.4.5 adds durable Telegram inbox/outbox recovery, 2/4/8-second network 
 - Assistant history, dynamically sized Markdown/code messages, full-copy actions, attachments, compact expandable traces, live stages and request cancellation.
 - Sequential orchestrator with deterministic routing, bounded context, relevant Skills, retries, timeouts, action limits and cancellation.
 - Personal, Memory, Task, Calendar, Document and Technical agents with persistent GUI configuration and import/export.
-- Nineteen versioned standard `SKILL.md` files, progressive disclosure and user overrides stored outside program files.
+- Thirty-one versioned standard `SKILL.md` files, including twelve retrieval and knowledge-management skills, with progressive disclosure and user overrides stored outside program files.
+- Versioned knowledge records with provenance, lifecycle status, confidence, importance, temporal validity and reversible history.
+- Entity aliases, typed relations, manual merge/split and an interactive local graph backed only by SQLite.
+- Independent local embedding configuration over `/v1/embeddings`, Nomic query/document preprocessing and persistent incremental indexing.
+- Reciprocal Rank Fusion across exact, FTS5, lexical, entity and cosine channels, with automatic lexical fallback while embeddings are unavailable.
+- Bounded source-aware RAG context, retrieval provenance and local indexing for text PDF, DOCX, TXT, Markdown, JSON, YAML, CSV, logs and configuration files.
 - Backend-enforced `auto`, `confirm` and `deny` policies, strict schemas, Dry Run, approvals and tool-call history shared by Desktop, Telegram and MCP.
 - Agent Playground and run monitoring without exposing hidden model reasoning.
 - Search, filtering, sorting, record views and CRUD for tasks, memory, projects, documents, inbox and reminders.
@@ -37,7 +47,7 @@ Version 0.4.5 adds durable Telegram inbox/outbox recovery, 2/4/8-second network 
 
 ## Windows installation
 
-Download `Second-Mind-Setup-0.4.5.exe` from [GitHub Releases](https://github.com/markKikhtenko/second-mind/releases). Python is not required. Setup bundles Core, Desktop, MCP, the Skill library, the detached updater and all HTTP, TLS and SOCKS runtime dependencies. Existing shortcuts and autostart state are left untouched during an update.
+Download `Second-Mind-Setup-0.5.0.exe` from [GitHub Releases](https://github.com/markKikhtenko/second-mind/releases). Python is not required. Setup bundles Core, Desktop, MCP, the Skill library, the detached updater and all HTTP, TLS and SOCKS runtime dependencies. Existing shortcuts and autostart state are left untouched during an update.
 
 Program files are installed per user. Data remains under `%LOCALAPPDATA%\Second Mind\Second Mind`, so normal reinstall and uninstall preserve the database, attachments and settings.
 
@@ -50,7 +60,9 @@ python -m pip install -e ".[desktop,speech,dev]"
 second-mind-desktop
 ```
 
-LM Studio Runtime 0.4+ should listen on `http://127.0.0.1:1234`. The desktop starts Core as a detached process; closing the window keeps Core and Telegram available.
+Bionic/LM Studio should listen on a loopback address such as `http://127.0.0.1:1235`. Select the main LLM and embedding model independently in Settings. The desktop starts Core as a detached process; closing the window keeps Core and Telegram available.
+
+All knowledge, source documents and vectors remain local. Scanned PDFs and images require a separately installed OCR component and are reported as unsupported when no such component is present. See [Memory Engine](docs/memory-engine.md) for the data model and retrieval pipeline.
 
 Run `ruff check .` and `pytest --cov=second_mind`. Build Windows artifacts with `packaging\build.ps1`. The release workflow additionally validates a clean installation, a real detached-updater transaction and an upgrade from the previous stable release while preserving data and settings.
 

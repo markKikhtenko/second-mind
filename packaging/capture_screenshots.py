@@ -20,6 +20,11 @@ def main() -> None:
         default="",
         help="Optional comma-separated page ids; captures all standard pages by default.",
     )
+    parser.add_argument(
+        "--v050",
+        action="store_true",
+        help="Capture the v0.5.0 Memory Center release views from a running isolated Core.",
+    )
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
 
@@ -28,7 +33,8 @@ def main() -> None:
     app.setFont(QFont("Segoe UI", 10))
     app.setQuitOnLastWindowClosed(False)
     theme = ThemeManager(app)
-    window = MainWindow(ApiClient(args.api_url), theme, ServiceController(args.api_url))
+    client = ApiClient(args.api_url)
+    window = MainWindow(client, theme, ServiceController(args.api_url))
     window.resize(1500, 920)
     window.show()
     captures = [
@@ -49,6 +55,13 @@ def main() -> None:
         ("light", "telegram", "telegram"),
         ("light", "settings", "telegram-settings"),
     ]
+    if args.v050:
+        captures = [
+            ("dark", "memory", "memory-center"),
+            ("dark", "memory", "entity-card"),
+            ("dark", "memory", "knowledge-graph"),
+            ("dark", "settings", "embedding-settings"),
+        ]
     if args.pages:
         requested = {value.strip() for value in args.pages.split(",") if value.strip()}
         captures = [item for item in captures if item[1] in requested or item[2] in requested]
@@ -67,6 +80,14 @@ def main() -> None:
 
         if capture_name == "telegram-settings":
             window.pages["settings"].tabs.setCurrentIndex(2)
+        elif capture_name == "memory-center":
+            window.pages["memory"].tabs.setCurrentIndex(0)
+        elif capture_name == "entity-card":
+            window.pages["memory"].tabs.setCurrentIndex(2)
+        elif capture_name == "knowledge-graph":
+            window.pages["memory"].tabs.setCurrentIndex(3)
+        elif capture_name == "embedding-settings":
+            window.pages["settings"].tabs.setCurrentIndex(1)
 
         if page == "assistant":
             chat = window.pages["assistant"]
@@ -100,13 +121,29 @@ def main() -> None:
             )
 
         def save() -> None:
-            destination = args.output / f"{capture_name}-{mode}.png"
-            if not window.grab().save(str(destination), "PNG"):
+            target = window
+            dialog = None
+            if capture_name == "entity-card":
+                entities = client.request(
+                    "GET", "/entities", params={"q": "NanoPi", "limit": 1}
+                )
+                if not entities:
+                    raise RuntimeError("The isolated Core has no entity for the card screenshot")
+                detail = client.request("GET", f"/entities/{entities[0]['id']}")
+                dialog = window.pages["memory"].entity_detail_dialog(detail)
+                dialog.show()
+                app.processEvents()
+                target = dialog
+            filename = f"{capture_name}.png" if args.v050 else f"{capture_name}-{mode}.png"
+            destination = args.output / filename
+            if not target.grab().save(str(destination), "PNG"):
                 raise RuntimeError(f"Cannot save {destination}")
+            if dialog is not None:
+                dialog.close()
             print(destination)
             QTimer.singleShot(200, lambda: capture(index + 1))
 
-        wait_ms = 7000 if page == "overview" else 2200
+        wait_ms = 7000 if page == "overview" else 3500 if args.v050 else 2200
         QTimer.singleShot(wait_ms, save)
 
     QTimer.singleShot(500, capture)

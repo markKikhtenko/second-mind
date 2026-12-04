@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import shutil
 import sqlite3
 import tempfile
@@ -58,6 +59,18 @@ class StorageManager:
         "tool_call_history",
         "tool_approvals",
         "agent_runs",
+        "memory_versions",
+        "entities",
+        "entity_aliases",
+        "entity_versions",
+        "entity_relationships",
+        "memory_entities",
+        "memory_projects",
+        "document_entities",
+        "task_entities",
+        "document_chunks",
+        "consolidation_suggestions",
+        "memory_consolidation_runs",
     )
 
     def __init__(
@@ -345,14 +358,18 @@ class StorageManager:
     async def export_json(self, destination: Path) -> Path:
         payload: dict[str, Any] = {
             "format": "second-mind-export",
-            "format_version": 1,
+            "format_version": 2,
             "application_version": __version__,
             "created_at": datetime.now(UTC).isoformat(),
             "secrets_included": False,
+            "backup_notice": (
+                "Physically deleted data can remain in backups created before deletion."
+            ),
             "data": {},
         }
         for table in self.TABLES:
-            payload["data"][table] = await self.db.fetch_all(f"SELECT * FROM {table}")
+            rows = await self.db.fetch_all(f"SELECT * FROM {table}")
+            payload["data"][table] = self._sanitize_export(rows)
         destination = destination.expanduser().resolve()
         if destination.suffix.casefold() != ".json":
             destination = destination / (
@@ -370,6 +387,112 @@ class StorageManager:
         await asyncio.to_thread(write)
         await self.logs.add(
             "storage", "export", "completed", details={"path": str(destination)}
+        )
+        return destination
+
+    @classmethod
+    def _sanitize_export(cls, value: Any) -> Any:
+        if isinstance(value, dict):
+            return {
+                key: (
+                    "***"
+                    if any(
+                        marker in str(key).casefold()
+                        for marker in ("token", "password", "secret", "private_key", "api_key")
+                    )
+                    else cls._sanitize_export(item)
+                )
+                for key, item in value.items()
+            }
+        if isinstance(value, list):
+            return [cls._sanitize_export(item) for item in value]
+        if isinstance(value, str):
+            if re.search(r"-----BEGIN [^-]*PRIVATE KEY-----", value, re.IGNORECASE):
+                return "*** private key removed ***"
+            return re.sub(
+                r"(?i)\b(api[_-]?key|token|password|secret)\s*[:=]\s*\S+",
+                r"\1=***",
+                value,
+            )
+        return value
+
+    async def export_markdown(self, destination: Path) -> Path:
+        memories = self._sanitize_export(
+            await self.db.fetch_all(
+                """SELECT id,kind,content,category,tags_json,source,source_ref,status,
+                confidence,importance,occurred_at,valid_from,valid_to,created_at,updated_at
+                FROM memories ORDER BY status,updated_at DESC"""
+            )
+        )
+        entities = self._sanitize_export(
+            await self.db.fetch_all(
+                """SELECT id,name,entity_type,description,attributes_json,status,created_at,updated_at
+                FROM entities ORDER BY entity_type,name"""
+            )
+        )
+        relationships = self._sanitize_export(
+            await self.db.fetch_all(
+                """SELECT s.name AS source,r.relationship_type,t.name AS target,r.description
+                FROM entity_relationships r JOIN entities s ON s.id=r.source_entity_id
+                JOIN entities t ON t.id=r.target_entity_id WHERE r.status='current'
+                ORDER BY s.name,r.relationship_type,t.name"""
+            )
+        )
+        lines = [
+            "# Second Mind knowledge export",
+            "",
+            f"Created: {datetime.now(UTC).isoformat()}",
+            "",
+            "> Secrets are redacted. Deleted data may remain in backups created before deletion.",
+            "",
+            "## Knowledge",
+            "",
+        ]
+        for item in memories:
+            lines.extend(
+                [
+                    f"### {item['kind']} · {item['status']}",
+                    "",
+                    str(item["content"]),
+                    "",
+                    f"Source: {item['source']} · {item.get('source_ref') or '—'}",
+                    "",
+                ]
+            )
+        lines.extend(["## Entities", ""])
+        for item in entities:
+            lines.extend(
+                [
+                    f"### {item['name']} ({item['entity_type']})",
+                    "",
+                    str(item.get("description") or "—"),
+                    "",
+                    f"Attributes: `{item.get('attributes_json') or '{}'}`",
+                    "",
+                ]
+            )
+        lines.extend(["## Relationships", ""])
+        lines.extend(
+            f"- {item['source']} — {item['relationship_type']} → {item['target']}"
+            for item in relationships
+        )
+        destination = destination.expanduser().resolve()
+        if destination.suffix.casefold() not in {".md", ".markdown"}:
+            destination = destination / (
+                "second-mind-knowledge-"
+                + datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
+                + ".md"
+            )
+
+        def write() -> None:
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            temporary = destination.with_suffix(destination.suffix + ".tmp")
+            temporary.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            os.replace(temporary, destination)
+
+        await asyncio.to_thread(write)
+        await self.logs.add(
+            "storage", "export_markdown", "completed", details={"path": str(destination)}
         )
         return destination
 

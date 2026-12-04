@@ -99,11 +99,104 @@ async def search_memory(query: str = "", kind: str | None = None, limit: int = 1
 
 
 @mcp.tool()
+async def semantic_search(
+    query: str, limit: int = 8, entity_id: str | None = None, include_documents: bool = True
+) -> dict[str, Any]:
+    """Search local memory and document chunks by meaning with lexical fallback."""
+    return await execute("semantic_search", locals())
+
+
+@mcp.tool()
+async def hybrid_search(
+    query: str, limit: int = 8, entity_id: str | None = None, include_documents: bool = True
+) -> dict[str, Any]:
+    """Combine exact, FTS5, lexical, entity and compatible vector results."""
+    return await execute("hybrid_search", locals())
+
+
+@mcp.tool()
 async def update_memory(
     memory_id: str, content: str | None = None, kind: str | None = None
 ) -> dict[str, Any]:
     """Correct an existing memory."""
     return await execute("update_memory", locals())
+
+
+@mcp.tool()
+async def archive_memory(memory_id: str, reason: str = "user_request") -> dict[str, Any]:
+    """Archive a memory without physically deleting its history."""
+    return await execute("archive_memory", locals())
+
+
+@mcp.tool()
+async def get_memory_history(memory_id: str) -> dict[str, Any]:
+    """Read previous versions of a memory."""
+    return await execute("get_memory_history", locals())
+
+
+@mcp.tool()
+async def search_entities(
+    query: str = "", entity_type: str | None = None, limit: int = 20
+) -> dict[str, Any]:
+    """Search the local entity registry by canonical name or alias."""
+    return await execute("search_entities", locals())
+
+
+@mcp.tool()
+async def get_entity(entity_id: str) -> dict[str, Any]:
+    """Get an entity card with linked knowledge and relationships."""
+    return await execute("get_entity", locals())
+
+
+@mcp.tool()
+async def create_entity(
+    name: str,
+    entity_type: str,
+    description: str = "",
+    aliases: list[str] | None = None,
+    attributes: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Create an entity after backend resolution and deduplication."""
+    return await execute(
+        "create_entity",
+        {
+            "name": name,
+            "entity_type": entity_type,
+            "description": description,
+            "aliases": aliases or [],
+            "attributes": attributes or {},
+        },
+    )
+
+
+@mcp.tool()
+async def update_entity(
+    entity_id: str,
+    name: str | None = None,
+    description: str | None = None,
+    aliases: list[str] | None = None,
+    attributes: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Update an entity while retaining its change history."""
+    return await execute("update_entity", locals())
+
+
+@mcp.tool()
+async def link_entities(
+    source_entity_id: str,
+    target_entity_id: str,
+    relationship_type: str,
+    description: str = "",
+    source_memory_id: str | None = None,
+) -> dict[str, Any]:
+    """Create a typed relationship backed by explicit evidence."""
+    return await execute("link_entities", locals())
+
+
+@mcp.tool()
+async def get_related_memory(entity_id: str, limit: int = 20) -> dict[str, Any]:
+    """Get knowledge linked to one entity."""
+    return await execute("get_related_memory", locals())
 
 
 @mcp.tool()
@@ -139,6 +232,18 @@ async def get_projects(limit: int = 50) -> dict[str, Any]:
 async def search_documents(query: str, limit: int = 10) -> dict[str, Any]:
     """Search text extracted from local documents."""
     return await execute("search_documents", locals())
+
+
+@mcp.tool()
+async def get_document_chunks(document_id: str, limit: int = 100) -> dict[str, Any]:
+    """Read indexed document chunks with page and section provenance."""
+    return await execute("get_document_chunks", locals())
+
+
+@mcp.tool()
+async def get_knowledge_summary(entity_id: str | None = None) -> dict[str, Any]:
+    """Get knowledge-base statistics or a complete entity card."""
+    return await execute("get_knowledge_summary", locals())
 
 
 @mcp.tool()

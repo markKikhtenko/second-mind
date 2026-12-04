@@ -25,6 +25,7 @@ from pypdf import PdfReader
 from .agent_engine import AgentEngineStore, ContextManager, RunTrace
 from .config import AppSettings
 from .llm import LLMUnavailable, LMStudioProvider
+from .memory_engine import MemoryEngine
 from .repositories import (
     ConversationRepository,
     DocumentRepository,
@@ -52,6 +53,8 @@ class ChatService:
         logs: ExecutionLogRepository,
         engine: AgentEngineStore,
         settings: AppSettings,
+        memory_engine: MemoryEngine | None = None,
+        model_lock: asyncio.Lock | None = None,
     ) -> None:
         self.llm = llm
         self.conversations = conversations
@@ -61,11 +64,13 @@ class ChatService:
         self.logs = logs
         self.engine = engine
         self.settings = settings
+        self.memory_engine = memory_engine
         self.context_manager = ContextManager(memories, conversations)
         self.clock = lambda: datetime.now().astimezone()
-        self._llm_lock = asyncio.Lock()
+        self._llm_lock = model_lock or asyncio.Lock()
         self._running: dict[str, asyncio.Task[Any]] = {}
         self._run_conversations: dict[str, str] = {}
+        self._run_retrievals: dict[str, dict[str, Any]] = {}
 
     async def _command(
         self, text: str, transport: str, conversation_id: str
@@ -140,6 +145,7 @@ class ChatService:
             skills = await self.engine.select_skills(agent["id"], text)
         selected_skill_ids = [item["id"] for item in skills]
         selected_tools = await self.engine.select_tools(agent, text)
+        selected_tools = self._apply_auto_save_policy(selected_tools, text)
         model = None if agent["inherit_global_model"] else agent.get("model")
         model = model or self.settings.llm_model
         await self.engine.update_run(
@@ -155,12 +161,31 @@ class ChatService:
             skills=selected_skill_ids,
             tools=selected_tools,
         )
+        retrieval: dict[str, Any] | None = None
+        if (
+            self.memory_engine
+            and agent["memory_policy"] != "none"
+            and self.memory_engine.should_retrieve(text)
+        ):
+            retrieval = await self.memory_engine.retrieve(
+                text, conversation_id=conversation_id
+            )
+            self._run_retrievals[run_id] = retrieval
+            await trace.add(
+                "retrieval",
+                "Гибридный поиск в локальной базе знаний",
+                retrieval_id=retrieval["id"],
+                mode=retrieval["mode"],
+                sources=len(retrieval["sources"]),
+                **retrieval["metrics"],
+            )
         messages = await self.context_manager.build(
             text=text,
             conversation_id=conversation_id,
             agent=agent,
             skills=skills,
             images=images,
+            retrieval=retrieval,
         )
         events: list[ToolEvent] = []
         context = ToolContext(
@@ -172,6 +197,7 @@ class ChatService:
             run_id=run_id,
             dry_run=dry_run,
             reference_datetime=reference_datetime,
+            source_ref=external_id or conversation_id,
         )
         llm_calls = 0
         prompt_tokens = 0
@@ -321,7 +347,14 @@ class ChatService:
                             )
                             await self.engine.update_run(run_id, tool_calls=len(events))
                         batch = events[batch_start:]
-                        if len(batch) == 1 and batch[0].name in {
+                        mixed_memory_task = any(
+                            token in text.casefold()
+                            for token in ("запомни", "сохрани", "факт", "remember")
+                        ) and any(
+                            token in text.casefold()
+                            for token in ("задач", "напомни", "поруч", "task", "remind")
+                        )
+                        if len(batch) == 1 and not mixed_memory_task and batch[0].name in {
                             "create_task",
                             "update_task",
                             "complete_task",
@@ -414,6 +447,7 @@ class ChatService:
         finally:
             self._running.pop(run_id, None)
             self._run_conversations.pop(run_id, None)
+            self._run_retrievals.pop(run_id, None)
 
     async def _complete(
         self, messages: list[dict[str, Any]], schemas: list[dict[str, Any]], agent: dict[str, Any]
@@ -448,6 +482,30 @@ class ChatService:
         if last_error:
             raise last_error
         raise RuntimeError("LLM request failed")
+
+    def _apply_auto_save_policy(self, tools: list[str], text: str) -> list[str]:
+        mode = self.settings.memory_auto_save_mode
+        if "save_memory" not in tools or mode in {"balanced", "extended"}:
+            return tools
+        normalized = text.casefold()
+        explicit = any(
+            marker in normalized
+            for marker in ("запомни", "сохрани в память", "remember", "не забудь, что")
+        )
+        durable_first_person = any(
+            marker in normalized
+            for marker in (
+                "у меня ",
+                "мой ",
+                "моя ",
+                "мои ",
+                "я предпочитаю",
+                "я решил",
+                "теперь у меня",
+            )
+        )
+        allowed = explicit or (mode == "conservative" and durable_first_person)
+        return tools if allowed else [name for name in tools if name != "save_memory"]
 
     async def _finish(
         self,
@@ -507,6 +565,8 @@ class ChatService:
             prompt_tokens=prompt_tokens or None,
             completion_tokens=completion_tokens or None,
             timings=timings,
+            retrieval_id=(self._run_retrievals.get(run_id) or {}).get("id"),
+            sources=(self._run_retrievals.get(run_id) or {}).get("sources", []),
         )
 
     @staticmethod
@@ -765,7 +825,20 @@ class SpeechService:
 
 
 class DocumentService:
-    ALLOWED_SUFFIXES = {".txt", ".md", ".csv", ".json", ".pdf", ".docx"}
+    ALLOWED_SUFFIXES = {
+        ".txt",
+        ".md",
+        ".csv",
+        ".json",
+        ".yaml",
+        ".yml",
+        ".log",
+        ".ini",
+        ".toml",
+        ".conf",
+        ".pdf",
+        ".docx",
+    }
 
     def __init__(self, settings: AppSettings, documents: DocumentRepository) -> None:
         self.settings = settings
@@ -774,15 +847,60 @@ class DocumentService:
     @staticmethod
     def _extract(path: Path) -> str:
         suffix = path.suffix.casefold()
-        if suffix in {".txt", ".md", ".csv", ".json"}:
+        if suffix in {".txt", ".md", ".csv", ".json", ".yaml", ".yml", ".log", ".ini", ".toml", ".conf"}:
             return path.read_text(encoding="utf-8", errors="replace")
         if suffix == ".pdf":
             reader = PdfReader(str(path))
-            return "\n\n".join(page.extract_text() or "" for page in reader.pages)
+            return "\f".join(page.extract_text() or "" for page in reader.pages)
         if suffix == ".docx":
             document = DocxDocument(str(path))
             return "\n".join(paragraph.text for paragraph in document.paragraphs)
         raise ValueError(f"Unsupported document type: {suffix}")
+
+    def _chunks(self, text: str) -> list[dict[str, Any]]:
+        target = self.settings.document_chunk_chars
+        overlap = self.settings.document_chunk_overlap
+        chunks: list[dict[str, Any]] = []
+        pages = text.split("\f")
+        for page_index, page in enumerate(pages, 1):
+            normalized = page.replace("\x00", "").strip()
+            if not normalized:
+                continue
+            start = 0
+            section: str | None = None
+            while start < len(normalized):
+                end = min(len(normalized), start + target)
+                if end < len(normalized):
+                    boundary = max(
+                        normalized.rfind("\n\n", start + target // 2, end),
+                        normalized.rfind(". ", start + target // 2, end),
+                        normalized.rfind(" ", start + target // 2, end),
+                    )
+                    if boundary > start:
+                        end = boundary + 1
+                content = normalized[start:end].strip()
+                heading = next(
+                    (
+                        line.lstrip("# ").strip()
+                        for line in content.splitlines()[:3]
+                        if line.strip().startswith("#")
+                    ),
+                    None,
+                )
+                if heading:
+                    section = heading[:500]
+                if content:
+                    chunks.append(
+                        {
+                            "content": content,
+                            "page_number": page_index if len(pages) > 1 else None,
+                            "section": section,
+                        }
+                    )
+                if end >= len(normalized):
+                    break
+                start = max(start + 1, end - overlap)
+        return chunks
 
     async def ingest_bytes(
         self, filename: str, data: bytes, media_type: str | None = None, source: str = "upload"
@@ -790,14 +908,16 @@ class DocumentService:
         safe_name = Path(filename).name
         suffix = Path(safe_name).suffix.casefold()
         if suffix not in self.ALLOWED_SUFFIXES:
-            raise ValueError("Supported document types: txt, md, csv, json, pdf, docx")
+            raise ValueError(
+                "Supported document types: txt, md, csv, json, yaml, logs, configs, pdf, docx"
+            )
         digest = hashlib.sha256(data).hexdigest()
         self.settings.attachments_dir.mkdir(parents=True, exist_ok=True)
         path = self.settings.attachments_dir / f"{digest}{suffix}"
         if not path.exists():
             await asyncio.to_thread(path.write_bytes, data)
         extracted = await asyncio.to_thread(self._extract, path)
-        return await self.documents.create(
+        document = await self.documents.create(
             filename=safe_name,
             media_type=media_type or mimetypes.guess_type(safe_name)[0] or "application/octet-stream",
             storage_path=str(path),
@@ -805,6 +925,11 @@ class DocumentService:
             extracted_text=extracted,
             source=source,
         )
+        existing_chunks = await self.documents.chunks(document["id"], 1)
+        if not existing_chunks:
+            await self.documents.replace_chunks(document["id"], self._chunks(extracted))
+        document["chunks"] = len(await self.documents.chunks(document["id"], 10_000))
+        return document
 
     async def delete(self, document_id: str) -> bool:
         row = await self.documents.delete(document_id)

@@ -11,6 +11,12 @@ from .agent_engine import AgentEngineStore
 from .config import AppSettings, ConfigManager, SecretStore
 from .db import Database
 from .llm import LMStudioProvider
+from .memory_engine import (
+    EmbeddingEngine,
+    EntityRepository,
+    MemoryEngine,
+    SQLiteVectorStore,
+)
 from .repositories import (
     ConversationRepository,
     DocumentRepository,
@@ -58,6 +64,20 @@ class Container:
         self.documents = DocumentRepository(self.db)
         self.agent_engine = AgentEngineStore(self.db, self.settings)
         self.llm = LMStudioProvider(self.settings, self.secrets)
+        self.model_lock = asyncio.Lock()
+        self.embedding_engine = EmbeddingEngine(self.settings, self.secrets, self.llm)
+        self.vector_store = SQLiteVectorStore(self.db)
+        self.entities = EntityRepository(self.db)
+        self.memory_engine = MemoryEngine(
+            self.db,
+            self.settings,
+            self.embedding_engine,
+            self.vector_store,
+            self.memories,
+            self.documents,
+            self.entities,
+            model_lock=self.model_lock,
+        )
         self.speech = SpeechService(self.settings)
         self.document_service = DocumentService(self.settings, self.documents)
         self.tools = SystemTools(
@@ -66,6 +86,8 @@ class Container:
             self.projects,
             self.reminders,
             self.documents,
+            entities=self.entities,
+            memory_engine=self.memory_engine,
             control=self.agent_engine,
         )
         self.chat = ChatService(
@@ -77,6 +99,8 @@ class Container:
             self.logs,
             self.agent_engine,
             self.settings,
+            memory_engine=self.memory_engine,
+            model_lock=self.model_lock,
         )
         self.telegram = TelegramGateway(
             self.settings,
@@ -98,6 +122,7 @@ class Container:
         await self.db.initialize()
         await self.agent_engine.initialize()
         self.settings.attachments_dir.mkdir(parents=True, exist_ok=True)
+        self.memory_engine.start()
         self.scheduler.start()
         if self.settings.llm_warmup_on_start:
             self.start_llm_warmup()
@@ -112,6 +137,7 @@ class Container:
             self._llm_warmup_task.cancel()
             with suppress(asyncio.CancelledError):
                 await self._llm_warmup_task
+        await self.memory_engine.stop()
         await self.telegram.stop()
         await self.scheduler.stop()
 

@@ -16,12 +16,16 @@ from . import __version__
 from .config import AppSettings
 from .container import Container
 from .llm import LLMUnavailable
+from .memory_engine import EmbeddingUnavailable
 from .repositories import utcnow
 from .schemas import (
     AgentConfigCreate,
     AgentConfigUpdate,
     ChatRequest,
     ChatResponse,
+    EntityCreate,
+    EntityLinkCreate,
+    EntityUpdate,
     MemoryCreate,
     MemoryUpdate,
     PlaygroundRequest,
@@ -85,6 +89,12 @@ def create_app(container: Container | None = None) -> FastAPI:
     @app.exception_handler(LLMUnavailable)
     async def llm_unavailable(_: Request, exc: LLMUnavailable) -> JSONResponse:
         return JSONResponse(status_code=503, content={"detail": str(exc), "component": "llm"})
+
+    @app.exception_handler(EmbeddingUnavailable)
+    async def embedding_unavailable(_: Request, exc: EmbeddingUnavailable) -> JSONResponse:
+        return JSONResponse(
+            status_code=503, content={"detail": str(exc), "component": "embeddings"}
+        )
 
     @app.exception_handler(UpdateError)
     async def update_error(_: Request, exc: UpdateError) -> JSONResponse:
@@ -160,6 +170,10 @@ def create_app(container: Container | None = None) -> FastAPI:
         telegram_proxy_password = changes.pop("telegram_proxy_password", None)
         llm_api_token = changes.pop("llm_api_token", None)
         old_autostart = target.settings.autostart_enabled
+        old_embedding = (
+            target.settings.embedding_model,
+            target.settings.embedding_preprocessing_version,
+        )
         telegram_keys = {
             "telegram_enabled",
             "telegram_allowed_user_ids",
@@ -212,6 +226,14 @@ def create_app(container: Container | None = None) -> FastAPI:
             if llm_api_token is not None:
                 target.secrets.set("llm_api_token", llm_api_token)
             target.save_settings()
+            new_embedding = (
+                target.settings.embedding_model,
+                target.settings.embedding_preprocessing_version,
+            )
+            if old_embedding != new_embedding:
+                await target.memory_engine.reindex()
+            if "embedding_index_paused" in changes and not candidate.embedding_index_paused:
+                target.memory_engine._wake.set()
             if {"llm_warmup_on_start", "llm_base_url", "llm_model"} & changes.keys():
                 if candidate.llm_warmup_on_start:
                     target.start_llm_warmup(
@@ -255,6 +277,10 @@ def create_app(container: Container | None = None) -> FastAPI:
             raise
         target.llm_warmup_status = {"status": "loaded", **result}
         return target.llm_warmup_status
+
+    @router.get("/embeddings/connection")
+    async def embedding_connection() -> dict[str, Any]:
+        return await target.embedding_engine.check()
 
     @router.post("/chat", response_model=ChatResponse)
     async def chat(request: ChatRequest) -> ChatResponse:
@@ -317,9 +343,77 @@ def create_app(container: Container | None = None) -> FastAPI:
 
     @router.get("/memories")
     async def search_memories(
-        q: str = "", kind: str | None = None, limit: int = Query(50, ge=1, le=500)
+        q: str = "",
+        kind: str | None = None,
+        status: str | None = None,
+        category: str | None = None,
+        entity_id: str | None = None,
+        source: str | None = None,
+        date_from: str | None = None,
+        date_to: str | None = None,
+        include_archived: bool = False,
+        limit: int = Query(50, ge=1, le=500),
     ) -> list[dict[str, Any]]:
-        return await target.memories.search(q, kind, limit)
+        return await target.memories.search(
+            q,
+            kind,
+            limit,
+            status=status,
+            category=category,
+            entity_id=entity_id,
+            source=source,
+            date_from=date_from,
+            date_to=date_to,
+            include_archived=include_archived,
+        )
+
+    @router.get("/memory/overview")
+    async def memory_overview() -> dict[str, Any]:
+        return await target.memory_engine.overview()
+
+    @router.get("/memory/search")
+    async def hybrid_memory_search(
+        q: str = Query(min_length=1, max_length=5_000),
+        limit: int = Query(20, ge=1, le=100),
+        kind: str | None = None,
+        category: str | None = None,
+        entity_id: str | None = None,
+        source: str | None = None,
+        date_from: str | None = None,
+        date_to: str | None = None,
+        include_documents: bool = True,
+    ) -> dict[str, Any]:
+        return await target.memory_engine.hybrid_search(
+            q,
+            limit=limit,
+            kinds=[kind] if kind else None,
+            category=category,
+            entity_id=entity_id,
+            source=source,
+            date_from=date_from,
+            date_to=date_to,
+            include_documents=include_documents,
+        )
+
+    @router.get("/memories/{memory_id}/history")
+    async def memory_history(memory_id: str) -> list[dict[str, Any]]:
+        if not await target.memories.get(memory_id):
+            raise HTTPException(status_code=404, detail="Memory not found")
+        return await target.memories.history(memory_id)
+
+    @router.post("/memories/{memory_id}/archive")
+    async def archive_memory(memory_id: str) -> dict[str, Any]:
+        memory = await target.memories.archive(memory_id, "desktop")
+        if not memory:
+            raise HTTPException(status_code=404, detail="Memory not found")
+        return memory
+
+    @router.post("/memories/{memory_id}/restore/{version}")
+    async def restore_memory(memory_id: str, version: int) -> dict[str, Any]:
+        memory = await target.memories.restore(memory_id, version)
+        if not memory:
+            raise HTTPException(status_code=404, detail="Memory version not found")
+        return memory
 
     @router.patch("/memories/{memory_id}")
     async def update_memory(memory_id: str, value: MemoryUpdate) -> dict[str, Any]:
@@ -332,6 +426,101 @@ def create_app(container: Container | None = None) -> FastAPI:
     async def delete_memory(memory_id: str) -> None:
         if not await target.memories.delete(memory_id):
             raise HTTPException(status_code=404, detail="Memory not found")
+
+    @router.get("/entities")
+    async def search_entities(
+        q: str = "", entity_type: str | None = None, limit: int = Query(100, ge=1, le=500)
+    ) -> list[dict[str, Any]]:
+        return await target.entities.search(q, entity_type, limit)
+
+    @router.get("/entities/graph")
+    async def entity_graph(
+        entity_id: str | None = None,
+        depth: int = Query(1, ge=1, le=3),
+        limit: int = Query(200, ge=1, le=500),
+        entity_type: str | None = None,
+        relationship_type: str | None = None,
+    ) -> dict[str, Any]:
+        return await target.entities.graph(
+            entity_id, depth, limit, entity_type, relationship_type
+        )
+
+    @router.get("/entities/{entity_id}")
+    async def entity_detail(entity_id: str) -> dict[str, Any]:
+        entity = await target.entities.get(entity_id)
+        if not entity:
+            raise HTTPException(status_code=404, detail="Entity not found")
+        return entity
+
+    @router.post("/entities", status_code=201)
+    async def create_entity(value: EntityCreate) -> dict[str, Any]:
+        return await target.entities.create(value)
+
+    @router.patch("/entities/{entity_id}")
+    async def update_entity(entity_id: str, value: EntityUpdate) -> dict[str, Any]:
+        entity = await target.entities.update(entity_id, value)
+        if not entity:
+            raise HTTPException(status_code=404, detail="Entity not found")
+        return entity
+
+    @router.post("/entities/link", status_code=201)
+    async def link_entities(value: EntityLinkCreate) -> dict[str, Any]:
+        try:
+            return await target.entities.link(value)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/entities/{source_id}/merge/{target_id}")
+    async def merge_entities(source_id: str, target_id: str) -> dict[str, Any]:
+        entity = await target.entities.merge(source_id, target_id)
+        if not entity:
+            raise HTTPException(status_code=404, detail="Entity not found")
+        return entity
+
+    @router.post("/entities/{entity_id}/split")
+    async def split_entity_alias(
+        entity_id: str,
+        alias: str = Query(min_length=1, max_length=500),
+        new_name: str | None = Query(default=None, max_length=500),
+        entity_type: str | None = Query(default=None, max_length=100),
+    ) -> dict[str, Any]:
+        entity = await target.entities.split_alias(
+            entity_id, alias, new_name=new_name, entity_type=entity_type
+        )
+        if not entity:
+            raise HTTPException(status_code=404, detail="Entity alias not found")
+        return entity
+
+    @router.get("/memory/index")
+    async def memory_index_status() -> dict[str, Any]:
+        return await target.memory_engine.index_status()
+
+    @router.post("/memory/index/reindex", status_code=202)
+    async def memory_reindex() -> dict[str, Any]:
+        return await target.memory_engine.reindex()
+
+    @router.post("/memory/index/process")
+    async def memory_process_index() -> dict[str, Any]:
+        return await target.memory_engine.process_pending()
+
+    @router.post("/memory/index/cancel")
+    async def memory_cancel_index() -> dict[str, Any]:
+        return await target.memory_engine.cancel_pending()
+
+    @router.get("/memory/index/integrity")
+    async def memory_index_integrity() -> dict[str, Any]:
+        return await target.vector_store.integrity(target.settings.embedding_model)
+
+    @router.post("/memory/consolidate", status_code=202)
+    async def consolidate_memory() -> dict[str, Any]:
+        return await target.memory_engine.consolidate()
+
+    @router.get("/rag/retrievals/{conversation_id}")
+    async def latest_retrieval(conversation_id: str) -> dict[str, Any]:
+        retrieval = await target.memory_engine.latest_retrieval(conversation_id)
+        if not retrieval:
+            raise HTTPException(status_code=404, detail="Retrieval context not found")
+        return retrieval
 
     @router.post("/projects", status_code=201)
     async def create_project(value: ProjectCreate) -> dict[str, Any]:
@@ -395,6 +584,14 @@ def create_app(container: Container | None = None) -> FastAPI:
             for key, value in document.items()
             if key not in {"storage_path", "sha256", "extracted_text"}
         } | {"text_length": len(str(document.get("extracted_text") or ""))}
+
+    @router.get("/documents/{document_id}/chunks")
+    async def document_chunks(
+        document_id: str, limit: int = Query(500, ge=1, le=5_000)
+    ) -> list[dict[str, Any]]:
+        if not await target.documents.get(document_id):
+            raise HTTPException(status_code=404, detail="Document not found")
+        return await target.documents.chunks(document_id, limit)
 
     @router.post("/documents", status_code=201)
     async def upload_document(file: Annotated[UploadFile, File()]) -> dict[str, Any]:
@@ -803,7 +1000,12 @@ def create_app(container: Container | None = None) -> FastAPI:
 
     @router.post("/storage/export")
     async def storage_export(value: StorageExportRequest) -> dict[str, Any]:
-        return {"path": str(await target.storage.export_json(Path(value.path)))}
+        exporter = (
+            target.storage.export_markdown
+            if value.format == "markdown"
+            else target.storage.export_json
+        )
+        return {"path": str(await exporter(Path(value.path)))}
 
     @router.post("/storage/integrity")
     async def storage_integrity() -> dict[str, Any]:

@@ -1,0 +1,14 @@
+-- Human-readable schema map for migration 5 embedded in second_mind.db.MIGRATIONS.
+-- The executable migration is authoritative and is applied automatically at Core startup.
+--
+-- v0.5.0 extends memories with normalized content, classification, temporal validity,
+-- confidence, importance, lifecycle status and versioning. It also adds:
+--
+-- * memory_versions for reversible history;
+-- * entities, aliases, typed relationships and links to memories/documents/tasks;
+-- * document_chunks plus an FTS5 index;
+-- * model-scoped embeddings and a persistent background indexing queue;
+-- * retrieval run provenance and non-destructive consolidation suggestions.
+-- * durable consolidation-run metrics used by Memory Center after Core restarts.
+--
+-- See src/second_mind/db.py, migration 5, for the complete upgrade-safe SQL.

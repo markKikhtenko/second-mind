@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import ctypes
+import html
 import json
 import math
 import mimetypes
@@ -36,11 +37,14 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import (
     QAction,
+    QBrush,
+    QColor,
     QDesktopServices,
     QFont,
     QGuiApplication,
     QIcon,
     QKeyEvent,
+    QPen,
     QTextOption,
 )
 from PySide6.QtWidgets import (
@@ -56,6 +60,11 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFormLayout,
     QFrame,
+    QGraphicsEllipseItem,
+    QGraphicsLineItem,
+    QGraphicsScene,
+    QGraphicsSimpleTextItem,
+    QGraphicsView,
     QGridLayout,
     QHBoxLayout,
     QHeaderView,
@@ -1598,14 +1607,23 @@ class MemoryDialog(QDialog):
     def __init__(self, parent: QWidget, row: dict[str, Any] | None = None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Изменить запись" if row else "Новая запись памяти")
-        self.resize(540, 360)
+        self.resize(620, 560)
         layout = QVBoxLayout(self)
         form = QFormLayout()
         self.kind = QComboBox()
         for value, label in (
             ("fact", "Факт"),
-            ("note", "Заметка"),
             ("preference", "Предпочтение"),
+            ("note", "Заметка"),
+            ("event", "Событие"),
+            ("decision", "Решение"),
+            ("plan", "План"),
+            ("idea", "Идея"),
+            ("observation", "Наблюдение"),
+            ("technical", "Техническая информация"),
+            ("history", "История изменений"),
+            ("project", "Информация о проекте"),
+            ("instruction", "Пользовательская инструкция"),
             ("entity", "Сущность"),
             ("summary", "Резюме"),
         ):
@@ -1614,8 +1632,34 @@ class MemoryDialog(QDialog):
             max(0, self.kind.findData((row or {}).get("kind", "fact")))
         )
         self.content = QPlainTextEdit(str((row or {}).get("content", "")))
+        self.category = QLineEdit(str((row or {}).get("category", "general")))
+        self.tags = QLineEdit(", ".join((row or {}).get("tags") or []))
+        self.status = QComboBox()
+        for value, label in (
+            ("current", "Актуальная"),
+            ("needs_clarification", "Требует уточнения"),
+            ("outdated", "Устаревшая"),
+            ("archived", "Архивная"),
+        ):
+            self.status.addItem(label, value)
+        self.status.setCurrentIndex(
+            max(0, self.status.findData((row or {}).get("status", "current")))
+        )
+        self.confidence = QDoubleSpinBox()
+        self.confidence.setRange(0, 1)
+        self.confidence.setSingleStep(0.05)
+        self.confidence.setValue(float((row or {}).get("confidence", 1)))
+        self.importance = QDoubleSpinBox()
+        self.importance.setRange(0, 1)
+        self.importance.setSingleStep(0.05)
+        self.importance.setValue(float((row or {}).get("importance", 0.5)))
         form.addRow("Тип", self.kind)
         form.addRow("Содержание", self.content)
+        form.addRow("Категория", self.category)
+        form.addRow("Теги", self.tags)
+        form.addRow("Актуальность", self.status)
+        form.addRow("Уверенность", self.confidence)
+        form.addRow("Важность", self.importance)
         layout.addLayout(form)
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
@@ -1628,40 +1672,401 @@ class MemoryDialog(QDialog):
         payload: dict[str, Any] = {
             "kind": self.kind.currentData(),
             "content": self.content.toPlainText().strip(),
+            "category": self.category.text().strip() or "general",
+            "tags": [item.strip() for item in self.tags.text().split(",") if item.strip()],
+            "status": self.status.currentData(),
+            "confidence": self.confidence.value(),
+            "importance": self.importance.value(),
         }
         if creating:
             payload["source"] = "desktop"
         return payload
 
 
-class MemoryPage(RecordsPage):
-    def __init__(self, client: ApiClient, theme: ThemeManager) -> None:
-        kinds = {
-            "fact": "Факт",
-            "note": "Заметка",
-            "preference": "Предпочтение",
-            "entity": "Сущность",
-            "summary": "Резюме",
+class EntityDialog(QDialog):
+    def __init__(self, parent: QWidget, row: dict[str, Any] | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Изменить сущность" if row else "Новая сущность")
+        self.resize(560, 440)
+        layout = QVBoxLayout(self)
+        form = QFormLayout()
+        self.name = QLineEdit(str((row or {}).get("name", "")))
+        self.entity_type = QComboBox()
+        self.entity_type.setEditable(True)
+        for value, label in (
+            ("person", "Человек"),
+            ("organization", "Организация"),
+            ("project", "Проект"),
+            ("device", "Устройство"),
+            ("vehicle", "Транспорт"),
+            ("place", "Место"),
+            ("real_estate", "Недвижимость"),
+            ("software", "Программный продукт"),
+            ("service", "Сервис"),
+            ("hardware_component", "Компонент оборудования"),
+            ("custom", "Пользовательская категория"),
+        ):
+            self.entity_type.addItem(label, value)
+        current_type = str((row or {}).get("entity_type", "device"))
+        index = self.entity_type.findData(current_type)
+        if index < 0:
+            self.entity_type.addItem(current_type, current_type)
+            index = self.entity_type.count() - 1
+        self.entity_type.setCurrentIndex(index)
+        self.aliases = QLineEdit(", ".join((row or {}).get("aliases") or []))
+        self.description = QPlainTextEdit(str((row or {}).get("description", "")))
+        self.attributes = QPlainTextEdit(
+            json.dumps((row or {}).get("attributes") or {}, ensure_ascii=False, indent=2)
+        )
+        form.addRow("Название", self.name)
+        form.addRow("Тип", self.entity_type)
+        form.addRow("Алиасы", self.aliases)
+        form.addRow("Описание", self.description)
+        form.addRow("Атрибуты (JSON)", self.attributes)
+        layout.addLayout(form)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def payload(self) -> dict[str, Any]:
+        attributes = json.loads(self.attributes.toPlainText().strip() or "{}")
+        return {
+            "name": self.name.text().strip(),
+            "entity_type": self.entity_type.currentData() or self.entity_type.currentText().strip(),
+            "description": self.description.toPlainText().strip(),
+            "aliases": [item.strip() for item in self.aliases.text().split(",") if item.strip()],
+            "attributes": attributes,
         }
+
+
+class KnowledgeGraphView(QGraphicsView):
+    def wheelEvent(self, event: Any) -> None:
+        factor = 1.15 if event.angleDelta().y() > 0 else 1 / 1.15
+        self.scale(factor, factor)
+        event.accept()
+
+
+class MemoryPage(BasePage):
+    def __init__(self, client: ApiClient, theme: ThemeManager) -> None:
         super().__init__(
             client,
             theme,
-            "Память",
-            "Локальные факты, заметки и предпочтения, доступные ассистенту.",
-            "/memories",
-            [
-                ("kind", "Тип", lambda value: kinds.get(str(value), str(value))),
-                ("content", "Содержание", None),
-                ("source", "Источник", lambda value: str(value).capitalize()),
-                ("updated_at", "Обновлена", local_datetime),
-            ],
-            "memory",
-            "Память пуста",
-            "Добавьте факт или заметку. Дубликаты автоматически объединяются.",
+            "Memory Center",
+            "Локальная база знаний, сущности, граф связей и семантический индекс.",
+        )
+        self.actions.addWidget(self.button("Обновить", "refresh", self.refresh))
+        self.tabs = QTabWidget()
+        self.layout.addWidget(self.tabs, 1)
+        self.memory_rows: list[dict[str, Any]] = []
+        self.entity_rows: list[dict[str, Any]] = []
+        self._build_overview()
+        self._build_knowledge()
+        self._build_entities()
+        self._build_graph()
+        self._build_index()
+
+    @staticmethod
+    def _table(columns: list[str]) -> QTableWidget:
+        table = QTableWidget(0, len(columns))
+        table.setHorizontalHeaderLabels(columns)
+        table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        table.verticalHeader().setVisible(False)
+        table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        table.setAlternatingRowColors(True)
+        return table
+
+    def _build_overview(self) -> None:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        grid = QGridLayout()
+        self.overview_metrics: dict[str, MetricCard] = {}
+        for index, (key, title, icon) in enumerate(
+            (
+                ("memories", "Знания", "memory"),
+                ("entities", "Сущности", "agents"),
+                ("documents", "Документы", "documents"),
+                ("relationships", "Связи", "tools"),
+                ("current", "Актуальные", "shield"),
+                ("outdated", "Устаревшие", "logs"),
+                ("indexed", "Векторы", "models"),
+                ("storage", "Хранилище", "storage"),
+            )
+        ):
+            card = MetricCard(title, icon)
+            self.overview_metrics[key] = card
+            grid.addWidget(card, index // 4, index % 4)
+        self.overview_status = QLabel("Загрузка состояния памяти…")
+        self.overview_status.setProperty("role", "muted")
+        layout.addLayout(grid)
+        layout.addWidget(self.overview_status)
+        layout.addStretch()
+        self.tabs.addTab(page, "Обзор")
+
+    def _build_knowledge(self) -> None:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        toolbar = QHBoxLayout()
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Поиск на естественном языке…")
+        self.search.returnPressed.connect(self.refresh_knowledge)
+        self.search_mode = QComboBox()
+        self.search_mode.addItem("Гибридный", "hybrid")
+        self.search_mode.addItem("Обычный", "plain")
+        self.knowledge_status = QComboBox()
+        self.knowledge_status.addItem("Все актуальные", None)
+        self.knowledge_status.addItem("Актуальные", "current")
+        self.knowledge_status.addItem("Требуют уточнения", "needs_clarification")
+        self.knowledge_status.addItem("Устаревшие", "outdated")
+        self.knowledge_status.addItem("Архив", "archived")
+        toolbar.addWidget(self.search, 1)
+        toolbar.addWidget(self.search_mode)
+        toolbar.addWidget(self.knowledge_status)
+        toolbar.addWidget(self.button("Найти", "search", self.refresh_knowledge))
+        toolbar.addWidget(self.button("Создать", "plus", self.create_record))
+        toolbar.addWidget(self.button("Изменить", "edit", self.edit_record))
+        toolbar.addWidget(self.button("История", "logs", self.memory_history))
+        toolbar.addWidget(self.button("Архивировать", "storage", self.archive_memory))
+        toolbar.addWidget(self.button("Удалить", "delete", self.delete_memory, kind="danger"))
+        filters = QHBoxLayout()
+        self.knowledge_category = QLineEdit()
+        self.knowledge_category.setPlaceholderText("Категория")
+        self.knowledge_entity = QComboBox()
+        self.knowledge_entity.addItem("Все сущности", None)
+        self.knowledge_source = QComboBox()
+        self.knowledge_source.addItem("Все источники", None)
+        for label, value in (
+            ("Desktop", "desktop"),
+            ("Telegram", "telegram"),
+            ("Документы", "document"),
+            ("Пользователь", "user"),
+        ):
+            self.knowledge_source.addItem(label, value)
+        self.knowledge_date_from = QLineEdit()
+        self.knowledge_date_from.setPlaceholderText("Дата от: YYYY-MM-DD")
+        self.knowledge_date_to = QLineEdit()
+        self.knowledge_date_to.setPlaceholderText("Дата до: YYYY-MM-DD")
+        filters.addWidget(self.knowledge_category)
+        filters.addWidget(self.knowledge_entity)
+        filters.addWidget(self.knowledge_source)
+        filters.addWidget(self.knowledge_date_from)
+        filters.addWidget(self.knowledge_date_to)
+        self.memory_table = self._table(
+            ["Тип", "Содержание", "Категория", "Статус", "Источник", "Обновлена"]
+        )
+        self.memory_table.doubleClicked.connect(self.edit_record)
+        self.knowledge_hint = QLabel("")
+        self.knowledge_hint.setProperty("role", "muted")
+        layout.addLayout(toolbar)
+        layout.addLayout(filters)
+        layout.addWidget(self.knowledge_hint)
+        layout.addWidget(self.memory_table, 1)
+        self.tabs.addTab(page, "База знаний")
+
+    def _build_entities(self) -> None:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        toolbar = QHBoxLayout()
+        self.entity_search = QLineEdit()
+        self.entity_search.setPlaceholderText("Имя или алиас сущности…")
+        self.entity_search.returnPressed.connect(self.refresh_entities)
+        toolbar.addWidget(self.entity_search, 1)
+        toolbar.addWidget(self.button("Найти", "search", self.refresh_entities))
+        toolbar.addWidget(self.button("Создать", "plus", self.create_entity))
+        toolbar.addWidget(self.button("Изменить", "edit", self.edit_entity))
+        toolbar.addWidget(self.button("Объединить", "tools", self.merge_entity))
+        toolbar.addWidget(self.button("Разделить", "plus", self.split_entity))
+        toolbar.addWidget(self.button("Карточка", "overview", self.view_entity))
+        self.entity_table = self._table(["Название", "Тип", "Описание", "Статус", "Обновлена"])
+        self.entity_table.doubleClicked.connect(self.view_entity)
+        layout.addLayout(toolbar)
+        layout.addWidget(self.entity_table, 1)
+        self.tabs.addTab(page, "Сущности")
+
+    def _build_graph(self) -> None:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        toolbar = QHBoxLayout()
+        self.graph_depth = QSpinBox()
+        self.graph_depth.setRange(1, 3)
+        self.graph_depth.setValue(1)
+        self.graph_entity = QComboBox()
+        self.graph_entity.addItem("Самые связанные сущности", None)
+        self.graph_entity_type = QComboBox()
+        self.graph_entity_type.addItem("Все типы сущностей", None)
+        for value, label in (
+            ("person", "Люди"),
+            ("organization", "Организации"),
+            ("project", "Проекты"),
+            ("device", "Устройства"),
+            ("vehicle", "Транспорт"),
+            ("place", "Места"),
+            ("real_estate", "Недвижимость"),
+            ("software", "ПО"),
+            ("service", "Сервисы"),
+            ("hardware_component", "Компоненты"),
+            ("custom", "Пользовательские"),
+        ):
+            self.graph_entity_type.addItem(label, value)
+        self.graph_relationship_type = QComboBox()
+        self.graph_relationship_type.addItem("Все типы связей", None)
+        for value, label in (
+            ("belongs_to", "Принадлежит"),
+            ("uses", "Использует"),
+            ("part_of", "Является частью"),
+            ("connected_to", "Подключён к"),
+            ("located_in", "Расположен в"),
+            ("related_to", "Связан с"),
+            ("depends_on", "Зависит от"),
+            ("project_of", "Относится к проекту"),
+            ("replaces", "Заменяет"),
+            ("interacts_with", "Взаимодействует с"),
+        ):
+            self.graph_relationship_type.addItem(label, value)
+        toolbar.addWidget(QLabel("Центр"))
+        toolbar.addWidget(self.graph_entity, 1)
+        toolbar.addWidget(self.graph_entity_type)
+        toolbar.addWidget(self.graph_relationship_type)
+        toolbar.addWidget(QLabel("Глубина"))
+        toolbar.addWidget(self.graph_depth)
+        toolbar.addWidget(self.button("Показать", "refresh", self.refresh_graph))
+        toolbar.addWidget(self.button("Карточка узла", "overview", self.view_graph_entity))
+        self.graph_scene = QGraphicsScene(self)
+        self.graph_scene.selectionChanged.connect(self.graph_selection_changed)
+        self._graph_selected: dict[str, Any] | None = None
+        self.graph_view = KnowledgeGraphView(self.graph_scene)
+        self.graph_view.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
+        self.graph_info = QLabel("Колесо мыши масштабирует граф; узлы можно перемещать и выбирать.")
+        self.graph_info.setProperty("role", "muted")
+        layout.addLayout(toolbar)
+        layout.addWidget(self.graph_view, 1)
+        layout.addWidget(self.graph_info)
+        self.tabs.addTab(page, "Граф знаний")
+
+    def _build_index(self) -> None:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        card = Card()
+        self.index_status = QLabel("Загрузка состояния индекса…")
+        self.index_status.setWordWrap(True)
+        self.index_progress = QProgressBar()
+        self.index_progress.setRange(0, 100)
+        controls = QHBoxLayout()
+        controls.addWidget(self.button("Переиндексировать", "refresh", self.reindex))
+        controls.addWidget(self.button("Приостановить", "pause", lambda: self.pause_index(True)))
+        controls.addWidget(self.button("Продолжить", "plus", lambda: self.pause_index(False)))
+        controls.addWidget(self.button("Отменить очередь", "delete", self.cancel_index))
+        controls.addWidget(self.button("Обработать пакет", "download", self.process_index))
+        controls.addWidget(self.button("Проверить целостность", "shield", self.check_index))
+        controls.addStretch()
+        card.body.addWidget(self.index_status)
+        card.body.addWidget(self.index_progress)
+        card.body.addLayout(controls)
+        layout.addWidget(card)
+        layout.addStretch()
+        self.tabs.addTab(page, "Управление индексом")
+
+    @staticmethod
+    def _selected(table: QTableWidget) -> dict[str, Any] | None:
+        row = table.currentRow()
+        item = table.item(row, 0) if row >= 0 else None
+        return item.data(Qt.ItemDataRole.UserRole) if item else None
+
+    def refresh(self) -> None:
+        self.work(
+            lambda: self.client.request("GET", "/memory/overview"),
+            self.render_overview,
+        )
+        self.refresh_knowledge()
+        self.refresh_entities()
+        self.refresh_graph()
+        self.refresh_index()
+
+    def render_overview(self, value: dict[str, Any]) -> None:
+        memory = value.get("memories") or {}
+        index = value.get("index") or {}
+        values = {
+            "memories": memory.get("total", 0),
+            "entities": value.get("entities", 0),
+            "documents": value.get("documents", 0),
+            "relationships": value.get("relationships", 0),
+            "current": memory.get("current_count", 0),
+            "outdated": memory.get("outdated_count", 0),
+            "indexed": index.get("indexed", 0),
+            "storage": format_bytes(int(value.get("storage_bytes") or 0)),
+        }
+        for key, rendered in values.items():
+            self.overview_metrics[key].set_value(str(rendered))
+        self.overview_status.setText(
+            f"Последняя индексация: {local_datetime(index.get('last_indexed'))}; "
+            f"последняя консолидация: {local_datetime(value.get('last_consolidation'))}."
         )
 
-    def request_params(self) -> dict[str, Any]:
-        return {"q": self.search.text().strip(), "limit": 500}
+    def refresh_knowledge(self) -> None:
+        query = self.search.text().strip()
+        status = self.knowledge_status.currentData()
+        params: dict[str, Any] = {"q": query, "limit": 100}
+        for key, value in (
+            ("category", self.knowledge_category.text().strip()),
+            ("entity_id", self.knowledge_entity.currentData()),
+            ("source", self.knowledge_source.currentData()),
+            ("date_from", self.knowledge_date_from.text().strip()),
+            ("date_to", self.knowledge_date_to.text().strip()),
+        ):
+            if value:
+                params[key] = value
+        if self.search_mode.currentData() == "hybrid" and query:
+            self.work(
+                lambda: self.client.request("GET", "/memory/search", params=params),
+                lambda value: self.render_memories(value.get("results") or [], value),
+            )
+        else:
+            params["limit"] = 500
+            if status:
+                params["status"] = status
+                params["include_archived"] = status == "archived"
+            self.work(
+                lambda: self.client.request("GET", "/memories", params=params),
+                self.render_memories,
+            )
+
+    def render_memories(
+        self, rows: list[dict[str, Any]], search: dict[str, Any] | None = None
+    ) -> None:
+        self.memory_rows = rows
+        self.memory_table.setRowCount(len(rows))
+        labels = {
+            "current": "Актуальная",
+            "needs_clarification": "Требует уточнения",
+            "outdated": "Устаревшая",
+            "archived": "Архивная",
+        }
+        for index, row in enumerate(rows):
+            values = (
+                row.get("kind"),
+                row.get("content"),
+                row.get("category", "—"),
+                labels.get(str(row.get("status")), row.get("status", "—")),
+                row.get("source"),
+                local_datetime(row.get("updated_at")),
+            )
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(str(value or "—"))
+                item.setData(Qt.ItemDataRole.UserRole, row)
+                self.memory_table.setItem(index, column, item)
+        if search:
+            metrics = search.get("metrics") or {}
+            fallback = f"; embeddings: {search.get('embedding_error')}" if search.get("embedding_error") else ""
+            self.knowledge_hint.setText(
+                f"Режим: {search.get('mode')}; найдено: {metrics.get('found', len(rows))}; "
+                f"поиск: {metrics.get('search_ms', 0)} мс{fallback}"
+            )
+        else:
+            self.knowledge_hint.setText(f"Записей: {len(rows)}")
 
     def create_record(self) -> None:
         dialog = MemoryDialog(self)
@@ -1670,12 +2075,13 @@ class MemoryPage(RecordsPage):
             if payload["content"]:
                 self.work(
                     lambda: self.client.request("POST", "/memories", json=payload),
-                    lambda _value: self.refresh(),
+                    lambda _value: self.refresh_knowledge(),
                 )
 
     def edit_record(self) -> None:
-        row = self.require_selected()
+        row = self._selected(self.memory_table)
         if not row:
+            QMessageBox.information(self, "Second Mind", "Сначала выберите запись.")
             return
         dialog = MemoryDialog(self, row)
         if dialog.exec() == QDialog.DialogCode.Accepted:
@@ -1684,8 +2090,395 @@ class MemoryPage(RecordsPage):
                 lambda: self.client.request(
                     "PATCH", f"/memories/{row['id']}", json=payload
                 ),
+                lambda _value: self.refresh_knowledge(),
+            )
+
+    def memory_history(self) -> None:
+        row = self._selected(self.memory_table)
+        if not row:
+            QMessageBox.information(self, "Second Mind", "Сначала выберите запись.")
+            return
+
+        def render(history: list[dict[str, Any]]) -> None:
+            dialog = QDialog(self)
+            dialog.setWindowTitle("История знания")
+            dialog.resize(760, 500)
+            layout = QVBoxLayout(dialog)
+            table = self._table(["Версия", "Содержание", "Статус", "Причина", "Изменена"])
+            table.setRowCount(len(history))
+            for index, item in enumerate(history):
+                for column, value in enumerate(
+                    (
+                        item.get("version"),
+                        item.get("content"),
+                        item.get("status"),
+                        item.get("change_reason"),
+                        local_datetime(item.get("changed_at")),
+                    )
+                ):
+                    table.setItem(index, column, QTableWidgetItem(str(value or "—")))
+            layout.addWidget(table)
+            buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+            buttons.rejected.connect(dialog.reject)
+            layout.addWidget(buttons)
+            dialog.exec()
+
+        self.work(
+            lambda: self.client.request("GET", f"/memories/{row['id']}/history"),
+            render,
+        )
+
+    def archive_memory(self) -> None:
+        row = self._selected(self.memory_table)
+        if not row:
+            return
+        self.work(
+            lambda: self.client.request("POST", f"/memories/{row['id']}/archive"),
+            lambda _value: self.refresh(),
+        )
+
+    def delete_memory(self) -> None:
+        row = self._selected(self.memory_table)
+        if not row:
+            return
+        if QMessageBox.question(
+            self,
+            "Физическое удаление",
+            "Физически удалить знание, его векторы и историю? Резервные копии не изменяются.",
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        self.work(
+            lambda: self.client.request("DELETE", f"/memories/{row['id']}"),
+            lambda _value: self.refresh(),
+        )
+
+    def refresh_entities(self) -> None:
+        self.work(
+            lambda: self.client.request(
+                "GET", "/entities", params={"q": self.entity_search.text().strip(), "limit": 500}
+            ),
+            self.render_entities,
+        )
+
+    def render_entities(self, rows: list[dict[str, Any]]) -> None:
+        self.entity_rows = rows
+        self.entity_table.setRowCount(len(rows))
+        selected = self.graph_entity.currentData()
+        selected_knowledge = self.knowledge_entity.currentData()
+        self.graph_entity.blockSignals(True)
+        self.knowledge_entity.blockSignals(True)
+        self.graph_entity.clear()
+        self.knowledge_entity.clear()
+        self.graph_entity.addItem("Самые связанные сущности", None)
+        self.knowledge_entity.addItem("Все сущности", None)
+        for index, row in enumerate(rows):
+            values = (
+                row.get("name"),
+                row.get("entity_type"),
+                row.get("description"),
+                row.get("status"),
+                local_datetime(row.get("updated_at")),
+            )
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(str(value or "—"))
+                item.setData(Qt.ItemDataRole.UserRole, row)
+                self.entity_table.setItem(index, column, item)
+            self.graph_entity.addItem(str(row.get("name")), row.get("id"))
+            self.knowledge_entity.addItem(str(row.get("name")), row.get("id"))
+        self.graph_entity.setCurrentIndex(max(0, self.graph_entity.findData(selected)))
+        self.knowledge_entity.setCurrentIndex(
+            max(0, self.knowledge_entity.findData(selected_knowledge))
+        )
+        self.graph_entity.blockSignals(False)
+        self.knowledge_entity.blockSignals(False)
+
+    def create_entity(self) -> None:
+        dialog = EntityDialog(self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        try:
+            payload = dialog.payload()
+        except (ValueError, json.JSONDecodeError) as exc:
+            self.show_error(f"Некорректные атрибуты: {exc}")
+            return
+        if not payload["name"]:
+            self.show_error("Введите название сущности.")
+            return
+        self.work(
+            lambda: self.client.request("POST", "/entities", json=payload),
+            lambda _value: self.refresh(),
+        )
+
+    def edit_entity(self) -> None:
+        row = self._selected(self.entity_table)
+        if not row:
+            return
+
+        def open_dialog(detail: dict[str, Any]) -> None:
+            dialog = EntityDialog(self, detail)
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return
+            try:
+                payload = dialog.payload()
+            except (ValueError, json.JSONDecodeError) as exc:
+                self.show_error(f"Некорректные атрибуты: {exc}")
+                return
+            self.work(
+                lambda: self.client.request("PATCH", f"/entities/{row['id']}", json=payload),
                 lambda _value: self.refresh(),
             )
+
+        self.work(lambda: self.client.request("GET", f"/entities/{row['id']}"), open_dialog)
+
+    def view_entity(self) -> None:
+        row = self._selected(self.entity_table)
+        if not row:
+            return
+
+        self.work(
+            lambda: self.client.request("GET", f"/entities/{row['id']}"),
+            self.show_entity_detail,
+        )
+
+    def show_entity_detail(self, detail: dict[str, Any]) -> None:
+        self.entity_detail_dialog(detail).exec()
+
+    def entity_detail_dialog(self, detail: dict[str, Any]) -> QDialog:
+        dialog = QDialog(self)
+        dialog.setWindowTitle(str(detail.get("name") or "Сущность"))
+        dialog.resize(700, 600)
+        layout = QVBoxLayout(dialog)
+        browser = QTextBrowser()
+
+        def escape(value: Any) -> str:
+            return html.escape(str(value or "—"))
+
+        aliases = ", ".join(escape(value) for value in detail.get("aliases") or []) or "—"
+        attributes = "".join(
+            f"<li><b>{escape(key)}</b>: {escape(value)}</li>"
+            for key, value in (detail.get("attributes") or {}).items()
+        ) or "<li>Нет атрибутов</li>"
+        memories = "".join(
+            f"<li>{escape(item.get('content'))} "
+            f"<small>({escape(item.get('status'))}, {escape(item.get('source'))})</small></li>"
+            for item in detail.get("memories") or []
+        ) or "<li>Нет связанных знаний</li>"
+        relationships = "".join(
+            f"<li><b>{escape(item.get('relationship_type'))}</b>: "
+            f"{escape(item.get('source_name'))} → {escape(item.get('target_name'))}</li>"
+            for item in detail.get("relationships") or []
+        ) or "<li>Нет связанных сущностей</li>"
+        documents = "".join(
+            f"<li>{escape(item.get('filename'))}</li>" for item in detail.get("documents") or []
+        ) or "<li>Нет связанных документов</li>"
+        tasks = "".join(
+            f"<li>{escape(item.get('title'))} · {escape(item.get('status'))}</li>"
+            for item in detail.get("tasks") or []
+        ) or "<li>Нет связанных задач</li>"
+        history = "".join(
+            f"<li>v{escape(item.get('version'))}: {escape(item.get('change_reason'))}, "
+            f"{escape(local_datetime(item.get('changed_at')))}</li>"
+            for item in detail.get("history") or []
+        ) or "<li>Изменений ещё нет</li>"
+        text_color = self.theme.palette.text
+        muted_color = self.theme.palette.muted
+        browser.setHtml(
+            f"<body style='color:{text_color}; font-family:Segoe UI; font-size:10pt'>"
+            f"<h1>{escape(detail.get('name'))}</h1>"
+            f"<p style='color:{muted_color}'>{escape(detail.get('entity_type'))} · "
+            f"{escape(detail.get('status'))}</p>"
+            f"<p>{escape(detail.get('description'))}</p>"
+            f"<p><b>Алиасы:</b> {aliases}</p>"
+            f"<h3>Актуальные атрибуты</h3><ul>{attributes}</ul>"
+            f"<h3>Связанные знания</h3><ul>{memories}</ul>"
+            f"<h3>Связанные сущности</h3><ul>{relationships}</ul>"
+            f"<h3>Документы</h3><ul>{documents}</ul>"
+            f"<h3>Задачи</h3><ul>{tasks}</ul>"
+            f"<h3>История изменений</h3><ul>{history}</ul>"
+            "</body>"
+        )
+        layout.addWidget(browser)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        return dialog
+
+    def graph_selection_changed(self) -> None:
+        selected = self.graph_scene.selectedItems()
+        self._graph_selected = selected[0].data(0) if selected else None
+        if self._graph_selected:
+            self.graph_info.setText(
+                f"Выбрано: {self._graph_selected.get('name')} · "
+                f"{self._graph_selected.get('entity_type')}. Узел можно перемещать."
+            )
+
+    def view_graph_entity(self) -> None:
+        if not self._graph_selected:
+            QMessageBox.information(self, "Граф знаний", "Сначала выберите узел графа.")
+            return
+        entity_id = self._graph_selected["id"]
+        self.work(
+            lambda: self.client.request("GET", f"/entities/{entity_id}"),
+            self.show_entity_detail,
+        )
+
+    def merge_entity(self) -> None:
+        source = self._selected(self.entity_table)
+        if not source or len(self.entity_rows) < 2:
+            return
+        candidates = [row for row in self.entity_rows if row["id"] != source["id"]]
+        labels = [f"{row['name']} · {row['entity_type']}" for row in candidates]
+        selected, ok = QInputDialog.getItem(
+            self, "Объединение сущностей", "Перенести выбранную сущность в:", labels, 0, False
+        )
+        if not ok:
+            return
+        target = candidates[labels.index(selected)]
+        self.work(
+            lambda: self.client.request(
+                "POST", f"/entities/{source['id']}/merge/{target['id']}"
+            ),
+            lambda _value: self.refresh(),
+        )
+
+    def split_entity(self) -> None:
+        source = self._selected(self.entity_table)
+        if not source:
+            return
+
+        def choose(detail: dict[str, Any]) -> None:
+            aliases = [
+                alias for alias in detail.get("aliases") or [] if alias != detail.get("name")
+            ]
+            if not aliases:
+                QMessageBox.information(self, "Разделение", "У сущности нет отдельного алиаса.")
+                return
+            alias, ok = QInputDialog.getItem(
+                self, "Разделение сущности", "Алиас для новой сущности:", aliases, 0, False
+            )
+            if not ok:
+                return
+            new_name, ok = QInputDialog.getText(
+                self, "Разделение сущности", "Название новой сущности:", text=alias
+            )
+            if not ok or not new_name.strip():
+                return
+            self.work(
+                lambda: self.client.request(
+                    "POST",
+                    f"/entities/{source['id']}/split",
+                    params={"alias": alias, "new_name": new_name.strip()},
+                ),
+                lambda _value: self.refresh(),
+            )
+
+        self.work(lambda: self.client.request("GET", f"/entities/{source['id']}"), choose)
+
+    def refresh_graph(self) -> None:
+        params = {
+            "depth": self.graph_depth.value(),
+            "limit": 200,
+        }
+        if self.graph_entity.currentData():
+            params["entity_id"] = self.graph_entity.currentData()
+        if self.graph_entity_type.currentData():
+            params["entity_type"] = self.graph_entity_type.currentData()
+        if self.graph_relationship_type.currentData():
+            params["relationship_type"] = self.graph_relationship_type.currentData()
+        self.work(
+            lambda: self.client.request("GET", "/entities/graph", params=params),
+            self.render_graph,
+        )
+
+    def render_graph(self, value: dict[str, Any]) -> None:
+        self.graph_scene.clear()
+        nodes = value.get("nodes") or []
+        edges = value.get("edges") or []
+        positions: dict[str, tuple[float, float]] = {}
+        radius = max(120, min(360, 45 * len(nodes)))
+        for index, node in enumerate(nodes):
+            angle = 2 * math.pi * index / max(1, len(nodes))
+            positions[str(node["id"])] = (math.cos(angle) * radius, math.sin(angle) * radius)
+        for edge in edges:
+            left = positions.get(str(edge["source_entity_id"]))
+            right = positions.get(str(edge["target_entity_id"]))
+            if left and right:
+                line = QGraphicsLineItem(left[0], left[1], right[0], right[1])
+                line.setPen(QPen(QColor(self.theme.palette.border), 1.5))
+                self.graph_scene.addItem(line)
+        for node in nodes:
+            x, y = positions[str(node["id"])]
+            item = QGraphicsEllipseItem(-42, -42, 84, 84)
+            item.setPos(x, y)
+            item.setBrush(QBrush(QColor(self.theme.palette.accent)))
+            item.setPen(QPen(QColor(self.theme.palette.border), 2))
+            item.setFlag(QGraphicsEllipseItem.GraphicsItemFlag.ItemIsMovable, True)
+            item.setFlag(QGraphicsEllipseItem.GraphicsItemFlag.ItemIsSelectable, True)
+            item.setToolTip(f"{node.get('name')}\n{node.get('entity_type')}")
+            item.setData(0, node)
+            self.graph_scene.addItem(item)
+            label = QGraphicsSimpleTextItem(str(node.get("name") or "")[:24], item)
+            label.setBrush(QBrush(QColor(self.theme.palette.text)))
+            bounds = label.boundingRect()
+            label.setPos(-bounds.width() / 2, -bounds.height() / 2)
+        self.graph_scene.setSceneRect(self.graph_scene.itemsBoundingRect().adjusted(-80, -80, 80, 80))
+        self.graph_view.fitInView(self.graph_scene.sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
+        self.graph_info.setText(f"Сущностей: {len(nodes)}; связей: {len(edges)}; глубина: {self.graph_depth.value()}.")
+
+    def refresh_index(self) -> None:
+        self.work(
+            lambda: self.client.request("GET", "/memory/index"), self.render_index
+        )
+
+    def render_index(self, value: dict[str, Any]) -> None:
+        total = int(value.get("indexed", 0)) + int(value.get("pending", 0))
+        percent = int(int(value.get("indexed", 0)) * 100 / max(1, total))
+        self.index_progress.setValue(percent)
+        self.index_status.setText(
+            f"Модель: {value.get('model') or 'не выбрана'}\n"
+            f"Состояние: {'приостановлен' if value.get('paused') else 'активен'}; "
+            f"размерность: {value.get('dimension') or '—'}; совместимость: "
+            f"{'да' if value.get('compatible') else 'нет'}\n"
+            f"Индексировано: {value.get('indexed', 0)}; в очереди: {value.get('pending', 0)}; "
+            f"обрабатывается: {value.get('processing', 0)}; ошибок: {value.get('errors', 0)}; "
+            f"последняя индексация: {local_datetime(value.get('last_indexed'))}."
+        )
+
+    def reindex(self) -> None:
+        self.work(
+            lambda: self.client.request("POST", "/memory/index/reindex", timeout=60),
+            lambda value: self.render_index(value),
+        )
+
+    def pause_index(self, paused: bool) -> None:
+        self.work(
+            lambda: self.client.request(
+                "PATCH", "/settings", json={"embedding_index_paused": paused}
+            ),
+            lambda _value: self.refresh_index(),
+        )
+
+    def process_index(self) -> None:
+        self.work(
+            lambda: self.client.request("POST", "/memory/index/process", timeout=180),
+            lambda _value: self.refresh(),
+        )
+
+    def cancel_index(self) -> None:
+        self.work(
+            lambda: self.client.request("POST", "/memory/index/cancel"),
+            lambda _value: self.refresh_index(),
+        )
+
+    def check_index(self) -> None:
+        self.work(
+            lambda: self.client.request("GET", "/memory/index/integrity"),
+            lambda value: QMessageBox.information(
+                self,
+                "Целостность индекса",
+                "Индекс совместим." if value.get("ok") else json.dumps(value, ensure_ascii=False),
+            ),
+        )
 
 
 class ProjectDialog(QDialog):
@@ -2885,16 +3678,22 @@ class StoragePage(BasePage):
         )
 
     def export(self) -> None:
-        path, _ = QFileDialog.getSaveFileName(
+        path, selected_filter = QFileDialog.getSaveFileName(
             self,
             "Экспорт данных",
             str(Path.home() / "second-mind-export.json"),
-            "JSON (*.json)",
+            "JSON (*.json);;Markdown (*.md)",
         )
         if path:
             self.work(
                 lambda: self.client.request(
-                    "POST", "/storage/export", json={"path": path}, timeout=600
+                    "POST",
+                    "/storage/export",
+                    json={
+                        "path": path,
+                        "format": "markdown" if "Markdown" in selected_filter else "json",
+                    },
+                    timeout=600,
                 ),
                 lambda result: QMessageBox.information(
                     self, "Экспорт", f"Экспорт сохранён:\n{result['path']}"
@@ -3087,6 +3886,9 @@ class SettingsPage(BasePage):
         self.models = QComboBox()
         self.models.setEditable(True)
         self.models.setPlaceholderText("Автоматический выбор")
+        self.embedding_models = QComboBox()
+        self.embedding_models.setEditable(True)
+        self.embedding_models.setPlaceholderText("Embedding-модель отключена")
         self.llm_reasoning = QComboBox()
         for title, value in (
             ("Автоматически", None),
@@ -3097,10 +3899,40 @@ class SettingsPage(BasePage):
         ):
             self.llm_reasoning.addItem(title, value)
         self.llm_warmup = QCheckBox("Прогревать выбранную модель при запуске Core")
+        self.embedding_auto_index = QCheckBox("Индексировать новые знания в фоне")
+        self.embedding_batch = QSpinBox()
+        self.embedding_batch.setRange(1, 128)
+        self.rag_top_k = QSpinBox()
+        self.rag_top_k.setRange(1, 50)
+        self.rag_context = QSpinBox()
+        self.rag_context.setRange(1000, 100000)
+        self.rag_context.setSingleStep(1000)
+        self.chunk_size = QSpinBox()
+        self.chunk_size.setRange(400, 20000)
+        self.chunk_overlap = QSpinBox()
+        self.chunk_overlap.setRange(0, 5000)
+        self.auto_save_mode = QComboBox()
+        for label, value in (
+            ("Только по команде", "explicit"),
+            ("Консервативный", "conservative"),
+            ("Сбалансированный", "balanced"),
+            ("Расширенный", "extended"),
+        ):
+            self.auto_save_mode.addItem(label, value)
+        self.consolidation = QCheckBox("Включить безопасную фоновую консолидацию")
         form.addRow("LM Studio API", self.llm_url)
-        form.addRow("Модель", self.models)
+        form.addRow("Основная LLM", self.models)
+        form.addRow("Embedding-модель", self.embedding_models)
         form.addRow("Reasoning Effort", self.llm_reasoning)
         form.addRow("Автопрогрев", self.llm_warmup)
+        form.addRow("Автоиндексация", self.embedding_auto_index)
+        form.addRow("Пакет embeddings", self.embedding_batch)
+        form.addRow("RAG Top-K", self.rag_top_k)
+        form.addRow("Лимит RAG-контекста", self.rag_context)
+        form.addRow("Размер чанка", self.chunk_size)
+        form.addRow("Перекрытие чанков", self.chunk_overlap)
+        form.addRow("Автосохранение знаний", self.auto_save_mode)
+        form.addRow("Консолидация", self.consolidation)
         card.body.addLayout(form)
         controls = QHBoxLayout()
         controls.addWidget(
@@ -3111,6 +3943,14 @@ class SettingsPage(BasePage):
                 "Проверить подключение",
                 "shield",
                 self.test_llm_connection,
+                kind="secondary",
+            )
+        )
+        controls.addWidget(
+            self.button(
+                "Проверить embeddings",
+                "memory",
+                self.test_embedding_connection,
                 kind="secondary",
             )
         )
@@ -3279,6 +4119,17 @@ class SettingsPage(BasePage):
         self.llm_reasoning.setCurrentIndex(
             max(0, self.llm_reasoning.findData(value.get("llm_reasoning_effort")))
         )
+        self.set_selected_embedding(value.get("embedding_model"))
+        self.embedding_auto_index.setChecked(bool(value.get("embedding_auto_index", True)))
+        self.embedding_batch.setValue(int(value.get("embedding_batch_size", 8)))
+        self.rag_top_k.setValue(int(value.get("rag_top_k", 8)))
+        self.rag_context.setValue(int(value.get("rag_context_chars", 8000)))
+        self.chunk_size.setValue(int(value.get("document_chunk_chars", 1600)))
+        self.chunk_overlap.setValue(int(value.get("document_chunk_overlap", 240)))
+        self.auto_save_mode.setCurrentIndex(
+            max(0, self.auto_save_mode.findData(value.get("memory_auto_save_mode", "balanced")))
+        )
+        self.consolidation.setChecked(bool(value.get("memory_consolidation_enabled", True)))
         self.allowed_ids.setText(
             ", ".join(str(item) for item in value.get("telegram_allowed_user_ids", []))
         )
@@ -3323,6 +4174,24 @@ class SettingsPage(BasePage):
         if not value and self.models.isEditable():
             self.models.setEditText("")
 
+    def selected_embedding_id(self) -> str | None:
+        text = self.embedding_models.currentText().strip()
+        index = self.embedding_models.currentIndex()
+        if index >= 0 and text == self.embedding_models.itemText(index).strip():
+            data = self.embedding_models.itemData(index)
+            return str(data).strip() if data is not None else None
+        return text or None
+
+    def set_selected_embedding(self, model_id: Any) -> None:
+        value = str(model_id or "").strip()
+        index = self.embedding_models.findData(value)
+        if value and index < 0:
+            self.embedding_models.addItem(f"{value} · недоступна", value)
+            index = self.embedding_models.count() - 1
+        self.embedding_models.setCurrentIndex(index if index >= 0 else 0)
+        if not value and self.embedding_models.isEditable():
+            self.embedding_models.setEditText("")
+
     def save_general(self) -> None:
         self.theme.set_mode(str(self.theme_mode.currentData()))
         self.work(
@@ -3342,6 +4211,15 @@ class SettingsPage(BasePage):
             "llm_model": self.selected_model_id(),
             "llm_warmup_on_start": self.llm_warmup.isChecked(),
             "llm_reasoning_effort": self.llm_reasoning.currentData(),
+            "embedding_model": self.selected_embedding_id(),
+            "embedding_auto_index": self.embedding_auto_index.isChecked(),
+            "embedding_batch_size": self.embedding_batch.value(),
+            "rag_top_k": self.rag_top_k.value(),
+            "rag_context_chars": self.rag_context.value(),
+            "document_chunk_chars": self.chunk_size.value(),
+            "document_chunk_overlap": self.chunk_overlap.value(),
+            "memory_auto_save_mode": self.auto_save_mode.currentData(),
+            "memory_consolidation_enabled": self.consolidation.isChecked(),
         }
         self.model_status.setText("Сохранение настроек Runtime…")
         self.work(
@@ -3349,6 +4227,7 @@ class SettingsPage(BasePage):
             lambda result: (
                 self.llm_url.setText(str(result.get("llm_base_url") or "")),
                 self.set_selected_model(result.get("llm_model")),
+                self.set_selected_embedding(result.get("embedding_model")),
                 self.model_status.setText(
                     "Настройки сохранены и уже применяются Core без перезапуска."
                 ),
@@ -3400,8 +4279,11 @@ class SettingsPage(BasePage):
 
         def render_models(rows: list[dict[str, Any]]) -> None:
             selected = self.selected_model_id()
+            selected_embedding = self.selected_embedding_id()
             self.models.clear()
             self.models.addItem("Автоматический выбор", None)
+            self.embedding_models.clear()
+            self.embedding_models.addItem("Отключена", None)
             language_models = [
                 row for row in rows if row.get("type", "llm") in {"llm", "vlm"}
             ]
@@ -3418,7 +4300,14 @@ class SettingsPage(BasePage):
                 self.models.addItem(
                     f"{row.get('display_name') or key} · {status}", key
                 )
+            for row in embeddings:
+                key = str(row.get("key") or row.get("id") or row.get("display_name"))
+                status = status_labels.get(str(row.get("status")), "доступна")
+                self.embedding_models.addItem(
+                    f"{row.get('display_name') or key} · {status}", key
+                )
             self.set_selected_model(selected)
+            self.set_selected_embedding(selected_embedding)
             loaded = sum(row.get("status") == "loaded" for row in language_models)
             self.model_status.setText(
                 f"Runtime доступен: LLM — {len(language_models)} "
@@ -3447,6 +4336,26 @@ class SettingsPage(BasePage):
                 f"embedding — {result.get('embedding_models', 0)}."
             ),
             lambda message: self.model_status.setText(f"Ошибка подключения: {message}"),
+        )
+
+    def test_embedding_connection(self) -> None:
+        self.model_status.setText("Проверка embedding-модели…")
+        payload = {
+            "llm_base_url": self.llm_url.text().strip(),
+            "embedding_model": self.selected_embedding_id(),
+        }
+
+        def check() -> dict[str, Any]:
+            self.client.request("PATCH", "/settings", json=payload)
+            return self.client.request("GET", "/embeddings/connection", timeout=120)
+
+        self.work(
+            check,
+            lambda result: self.model_status.setText(
+                f"Embedding-модель доступна: {result.get('model')}; "
+                f"размерность {result.get('dimension')}; {result.get('elapsed_ms')} мс."
+            ),
+            lambda message: self.model_status.setText(f"Embedding-модель недоступна: {message}"),
         )
 
     def warmup_llm(self) -> None:

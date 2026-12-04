@@ -11,6 +11,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, ValidationError
 
 from .date_resolver import DateResolver
+from .memory_engine import EntityRepository, MemoryEngine
 from .repositories import (
     DocumentRepository,
     MemoryRepository,
@@ -18,7 +19,18 @@ from .repositories import (
     ReminderRepository,
     TaskRepository,
 )
-from .schemas import MemoryCreate, MemoryUpdate, ReminderCreate, TaskCreate, TaskUpdate
+from .schemas import (
+    EntityCreate,
+    EntityLinkCreate,
+    EntityUpdate,
+    KnowledgeType,
+    MemoryCreate,
+    MemoryStatus,
+    MemoryUpdate,
+    ReminderCreate,
+    TaskCreate,
+    TaskUpdate,
+)
 
 
 class CreateTaskArgs(BaseModel):
@@ -84,20 +96,79 @@ class CompleteTaskArgs(BaseModel):
 
 class SaveMemoryArgs(BaseModel):
     content: str = Field(min_length=1, max_length=100_000)
-    kind: Literal["fact", "preference", "entity", "summary"] = "fact"
+    kind: KnowledgeType = "fact"
     source_ref: str | None = None
+    category: str = "general"
+    tags: list[str] = Field(default_factory=list, max_length=100)
+    confidence: float = Field(default=1.0, ge=0, le=1)
+    importance: float = Field(default=0.5, ge=0, le=1)
+    entity_ids: list[str] = Field(default_factory=list, max_length=100)
 
 
 class SearchMemoryArgs(BaseModel):
     query: str = ""
-    kind: Literal["fact", "note", "preference", "entity", "summary"] | None = None
+    kind: KnowledgeType | None = None
+    status: MemoryStatus | None = None
+    entity_id: str | None = None
     limit: int = Field(default=10, ge=1, le=50)
 
 
 class UpdateMemoryArgs(BaseModel):
     memory_id: str
     content: str | None = Field(default=None, min_length=1, max_length=100_000)
-    kind: Literal["fact", "note", "preference", "entity", "summary"] | None = None
+    kind: KnowledgeType | None = None
+    category: str | None = None
+    tags: list[str] | None = None
+    confidence: float | None = Field(default=None, ge=0, le=1)
+    importance: float | None = Field(default=None, ge=0, le=1)
+    status: MemoryStatus | None = None
+    entity_ids: list[str] | None = None
+    change_reason: str | None = None
+
+
+class SemanticSearchArgs(BaseModel):
+    query: str = Field(min_length=1, max_length=5_000)
+    limit: int = Field(default=8, ge=1, le=50)
+    kinds: list[str] | None = None
+    entity_id: str | None = None
+    include_documents: bool = True
+
+
+class EntitySearchArgs(BaseModel):
+    query: str = ""
+    entity_type: str | None = None
+    limit: int = Field(default=20, ge=1, le=100)
+
+
+class EntityIdArgs(BaseModel):
+    entity_id: str
+
+
+class EntityUpdateArgs(EntityUpdate):
+    entity_id: str
+
+
+class ArchiveMemoryArgs(BaseModel):
+    memory_id: str
+    reason: str = "user_request"
+
+
+class MemoryHistoryArgs(BaseModel):
+    memory_id: str
+
+
+class RelatedMemoryArgs(BaseModel):
+    entity_id: str
+    limit: int = Field(default=20, ge=1, le=100)
+
+
+class DocumentChunksArgs(BaseModel):
+    document_id: str
+    limit: int = Field(default=100, ge=1, le=500)
+
+
+class KnowledgeSummaryArgs(BaseModel):
+    entity_id: str | None = None
 
 
 class CreateNoteArgs(BaseModel):
@@ -141,6 +212,7 @@ class ToolContext:
     dry_run: bool = False
     confirmed_action_id: str | None = None
     reference_datetime: datetime | None = None
+    source_ref: str | None = None
 
 
 @dataclass(slots=True)
@@ -170,6 +242,8 @@ class SystemTools:
         projects: ProjectRepository,
         reminders: ReminderRepository,
         documents: DocumentRepository,
+        entities: EntityRepository | None = None,
+        memory_engine: MemoryEngine | None = None,
         telegram_sender: Callable[[str, str], Awaitable[None]] | None = None,
         control: Any | None = None,
     ) -> None:
@@ -178,6 +252,8 @@ class SystemTools:
         self.projects = projects
         self.reminders = reminders
         self.documents = documents
+        self.entities = entities
+        self.memory_engine = memory_engine
         self.telegram_sender = telegram_sender
         self.control = control
         self.date_resolver = DateResolver()
@@ -209,11 +285,23 @@ class SystemTools:
         self._add("save_memory", "Save a durable user fact or preference", SaveMemoryArgs, self._save_memory, "write")
         self._add("search_memory", "Search durable local memory", SearchMemoryArgs, self._search_memory)
         self._add("update_memory", "Correct an existing memory", UpdateMemoryArgs, self._update_memory, "write")
+        self._add("semantic_search", "Semantic search across local knowledge", SemanticSearchArgs, self._semantic_search)
+        self._add("hybrid_search", "Hybrid exact, FTS, lexical and vector search", SemanticSearchArgs, self._semantic_search)
+        self._add("search_entities", "Search the local entity registry", EntitySearchArgs, self._search_entities)
+        self._add("get_entity", "Get an entity card with links and history", EntityIdArgs, self._get_entity)
+        self._add("create_entity", "Create or resolve a local entity", EntityCreate, self._create_entity, "write")
+        self._add("update_entity", "Update an existing entity", EntityUpdateArgs, self._update_entity, "write")
+        self._add("link_entities", "Create a typed, evidence-backed entity relationship", EntityLinkCreate, self._link_entities, "write")
+        self._add("get_related_memory", "Get knowledge linked to an entity", RelatedMemoryArgs, self._related_memory)
+        self._add("archive_memory", "Archive knowledge without physical deletion", ArchiveMemoryArgs, self._archive_memory, "write")
+        self._add("get_memory_history", "Read reversible knowledge history", MemoryHistoryArgs, self._memory_history)
         self._add("create_note", "Create a local note", CreateNoteArgs, self._create_note, "write")
         self._add("search_notes", "Search local notes", SearchMemoryArgs, self._search_notes)
         self._add("create_reminder", "Schedule a local or Telegram reminder", CreateReminderArgs, self._create_reminder, "write")
         self._add("get_projects", "List local projects", GetProjectsArgs, self._get_projects)
         self._add("search_documents", "Search indexed local documents", SearchDocumentsArgs, self._search_documents)
+        self._add("get_document_chunks", "Read indexed chunks and source locations", DocumentChunksArgs, self._document_chunks)
+        self._add("get_knowledge_summary", "Get real knowledge-base counts or an entity card", KnowledgeSummaryArgs, self._knowledge_summary)
         self._add("send_telegram_message", "Send a Telegram message", SendTelegramArgs, self._send_telegram, "external")
 
     def schemas(self, allowed: tuple[str, ...] | None = None) -> list[dict[str, Any]]:
@@ -431,21 +519,101 @@ class SystemTools:
     async def _save_memory(self, raw: BaseModel, context: ToolContext) -> dict[str, Any]:
         args = SaveMemoryArgs.model_validate(raw.model_dump())
         memory = await self.memories.create(
-            MemoryCreate(**args.model_dump(), source=context.transport)
+            MemoryCreate(
+                **(
+                    args.model_dump()
+                    | {"source_ref": args.source_ref or context.source_ref}
+                ),
+                source=context.transport,
+            )
         )
         return {"ok": True, "memory": memory}
 
     async def _search_memory(self, raw: BaseModel, context: ToolContext) -> dict[str, Any]:
         args = SearchMemoryArgs.model_validate(raw.model_dump())
-        return {"ok": True, "memories": await self.memories.search(args.query, args.kind, args.limit)}
+        memories = await self.memories.search(
+            args.query,
+            args.kind,
+            args.limit,
+            status=args.status,
+            entity_id=args.entity_id,
+        )
+        return {"ok": True, "memories": memories}
 
     async def _update_memory(self, raw: BaseModel, context: ToolContext) -> dict[str, Any]:
         args = raw if isinstance(raw, UpdateMemoryArgs) else UpdateMemoryArgs.model_validate(raw)
         memory = await self.memories.update(
             args.memory_id,
-            MemoryUpdate(**args.model_dump(exclude={"memory_id"}, exclude_unset=True)),
+            MemoryUpdate(
+                **args.model_dump(exclude={"memory_id"}, exclude_unset=True, exclude_none=True)
+            ),
         )
         return {"ok": memory is not None, "memory": memory, "error": None if memory else "Memory not found"}
+
+    async def _semantic_search(self, raw: BaseModel, context: ToolContext) -> dict[str, Any]:
+        if self.memory_engine is None:
+            return {"ok": False, "error": "Memory Engine is unavailable"}
+        args = SemanticSearchArgs.model_validate(raw.model_dump())
+        result = await self.memory_engine.hybrid_search(
+            args.query,
+            limit=args.limit,
+            kinds=args.kinds,
+            entity_id=args.entity_id,
+            include_documents=args.include_documents,
+        )
+        return {"ok": True, **result}
+
+    async def _search_entities(self, raw: BaseModel, context: ToolContext) -> dict[str, Any]:
+        if self.entities is None:
+            return {"ok": False, "error": "Entity Registry is unavailable"}
+        args = EntitySearchArgs.model_validate(raw.model_dump())
+        entities = await self.entities.search(args.query, args.entity_type, args.limit)
+        return {"ok": True, "entities": entities, "count": len(entities)}
+
+    async def _get_entity(self, raw: BaseModel, context: ToolContext) -> dict[str, Any]:
+        if self.entities is None:
+            return {"ok": False, "error": "Entity Registry is unavailable"}
+        args = EntityIdArgs.model_validate(raw.model_dump())
+        entity = await self.entities.get(args.entity_id)
+        return {"ok": entity is not None, "entity": entity, "error": None if entity else "Entity not found"}
+
+    async def _create_entity(self, raw: BaseModel, context: ToolContext) -> dict[str, Any]:
+        if self.entities is None:
+            return {"ok": False, "error": "Entity Registry is unavailable"}
+        entity = await self.entities.create(EntityCreate.model_validate(raw.model_dump()))
+        return {"ok": True, "entity": entity}
+
+    async def _update_entity(self, raw: BaseModel, context: ToolContext) -> dict[str, Any]:
+        if self.entities is None:
+            return {"ok": False, "error": "Entity Registry is unavailable"}
+        args = EntityUpdateArgs.model_validate(raw.model_dump())
+        entity = await self.entities.update(
+            args.entity_id,
+            EntityUpdate(
+                **args.model_dump(exclude={"entity_id"}, exclude_unset=True, exclude_none=True)
+            ),
+        )
+        return {"ok": entity is not None, "entity": entity, "error": None if entity else "Entity not found"}
+
+    async def _link_entities(self, raw: BaseModel, context: ToolContext) -> dict[str, Any]:
+        if self.entities is None:
+            return {"ok": False, "error": "Entity Registry is unavailable"}
+        relationship = await self.entities.link(EntityLinkCreate.model_validate(raw.model_dump()))
+        return {"ok": True, "relationship": relationship}
+
+    async def _related_memory(self, raw: BaseModel, context: ToolContext) -> dict[str, Any]:
+        args = RelatedMemoryArgs.model_validate(raw.model_dump())
+        memories = await self.memories.search("", limit=args.limit, entity_id=args.entity_id)
+        return {"ok": True, "memories": memories}
+
+    async def _archive_memory(self, raw: BaseModel, context: ToolContext) -> dict[str, Any]:
+        args = ArchiveMemoryArgs.model_validate(raw.model_dump())
+        memory = await self.memories.archive(args.memory_id, args.reason)
+        return {"ok": memory is not None, "memory": memory, "error": None if memory else "Memory not found"}
+
+    async def _memory_history(self, raw: BaseModel, context: ToolContext) -> dict[str, Any]:
+        args = MemoryHistoryArgs.model_validate(raw.model_dump())
+        return {"ok": True, "history": await self.memories.history(args.memory_id)}
 
     async def _create_note(self, raw: BaseModel, context: ToolContext) -> dict[str, Any]:
         args = CreateNoteArgs.model_validate(raw.model_dump())
@@ -492,7 +660,22 @@ class SystemTools:
 
     async def _search_documents(self, raw: BaseModel, context: ToolContext) -> dict[str, Any]:
         args = SearchDocumentsArgs.model_validate(raw.model_dump())
-        return {"ok": True, "documents": await self.documents.search(args.query, args.limit)}
+        chunks = await self.documents.search_chunks(args.query, args.limit)
+        return {"ok": True, "documents": chunks}
+
+    async def _document_chunks(self, raw: BaseModel, context: ToolContext) -> dict[str, Any]:
+        args = DocumentChunksArgs.model_validate(raw.model_dump())
+        chunks = await self.documents.chunks(args.document_id, args.limit)
+        return {"ok": True, "chunks": chunks, "count": len(chunks)}
+
+    async def _knowledge_summary(self, raw: BaseModel, context: ToolContext) -> dict[str, Any]:
+        args = KnowledgeSummaryArgs.model_validate(raw.model_dump())
+        if args.entity_id and self.entities:
+            entity = await self.entities.get(args.entity_id)
+            return {"ok": entity is not None, "entity": entity}
+        if self.memory_engine:
+            return {"ok": True, "summary": await self.memory_engine.overview()}
+        return {"ok": True, "summary": await self.memories.stats()}
 
     async def _send_telegram(self, raw: BaseModel, context: ToolContext) -> dict[str, Any]:
         args = SendTelegramArgs.model_validate(raw.model_dump())

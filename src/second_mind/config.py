@@ -33,6 +33,21 @@ class AppSettings(BaseModel):
     llm_timeout_seconds: float = Field(default=180.0, ge=5, le=900)
     llm_warmup_on_start: bool = True
     llm_reasoning_effort: Literal["none", "low", "medium", "high"] | None = None
+    embedding_model: str | None = "text-embedding-nomic-embed-text-v1.5"
+    embedding_base_url: str | None = None
+    embedding_batch_size: int = Field(default=8, ge=1, le=128)
+    embedding_auto_index: bool = True
+    embedding_index_paused: bool = False
+    embedding_preprocessing_version: str = Field(default="nomic-v1", min_length=1, max_length=100)
+    rag_top_k: int = Field(default=8, ge=1, le=50)
+    rag_context_chars: int = Field(default=8_000, ge=1_000, le=100_000)
+    document_chunk_chars: int = Field(default=1_600, ge=400, le=20_000)
+    document_chunk_overlap: int = Field(default=240, ge=0, le=5_000)
+    memory_auto_save_mode: Literal["explicit", "conservative", "balanced", "extended"] = (
+        "balanced"
+    )
+    memory_consolidation_enabled: bool = True
+    memory_consolidation_batch_size: int = Field(default=100, ge=10, le=5_000)
     telegram_allowed_user_ids: list[int] = Field(default_factory=list)
     telegram_enabled: bool = False
     telegram_proxy_mode: Literal["direct", "http", "socks5"] = "direct"
@@ -67,6 +82,16 @@ class AppSettings(BaseModel):
             raise ValueError("External LLM endpoints require an explicit provider adapter and consent")
         return value
 
+    @field_validator("embedding_base_url")
+    @classmethod
+    def normalize_embedding_url(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        normalized = value.rstrip("/")
+        if not normalized.startswith(("http://127.0.0.1", "http://localhost", "http://[::1]")):
+            raise ValueError("External embedding endpoints are disabled; use a local Runtime")
+        return normalized
+
     @field_validator("telegram_proxy_host")
     @classmethod
     def normalize_proxy_host(cls, value: str | None) -> str | None:
@@ -83,7 +108,13 @@ class AppSettings(BaseModel):
             not self.telegram_proxy_host or not self.telegram_proxy_port
         ):
             raise ValueError("Telegram proxy address and port are required")
+        if self.document_chunk_overlap >= self.document_chunk_chars:
+            raise ValueError("Document chunk overlap must be smaller than the chunk size")
         return self
+
+    @property
+    def effective_embedding_base_url(self) -> str:
+        return self.embedding_base_url or self.llm_base_url
 
     @property
     def database_path(self) -> Path:

@@ -6,6 +6,23 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 TaskStatus = Literal["open", "in_progress", "completed", "cancelled"]
+KnowledgeType = Literal[
+    "fact",
+    "preference",
+    "note",
+    "event",
+    "decision",
+    "plan",
+    "idea",
+    "observation",
+    "technical",
+    "history",
+    "project",
+    "instruction",
+    "entity",
+    "summary",
+]
+MemoryStatus = Literal["current", "needs_clarification", "outdated", "archived"]
 
 
 class TaskCreate(BaseModel):
@@ -63,22 +80,73 @@ class Task(TaskCreate):
 
 class MemoryCreate(BaseModel):
     content: str = Field(min_length=1, max_length=100_000)
-    kind: Literal["fact", "note", "preference", "entity", "summary"] = "fact"
+    kind: KnowledgeType = "fact"
     source: str = Field(default="user", max_length=100)
     source_ref: str | None = Field(default=None, max_length=500)
     metadata: dict[str, Any] = Field(default_factory=dict)
+    category: str = Field(default="general", min_length=1, max_length=200)
+    tags: list[str] = Field(default_factory=list, max_length=100)
+    occurred_at: datetime | None = None
+    valid_from: datetime | None = None
+    valid_to: datetime | None = None
+    confidence: float = Field(default=1.0, ge=0, le=1)
+    importance: float = Field(default=0.5, ge=0, le=1)
+    status: MemoryStatus = "current"
+    entity_ids: list[str] = Field(default_factory=list, max_length=100)
+    project_ids: list[str] = Field(default_factory=list, max_length=100)
 
 
 class MemoryUpdate(BaseModel):
     content: str | None = Field(default=None, min_length=1, max_length=100_000)
-    kind: Literal["fact", "note", "preference", "entity", "summary"] | None = None
+    kind: KnowledgeType | None = None
     metadata: dict[str, Any] | None = None
+    category: str | None = Field(default=None, min_length=1, max_length=200)
+    tags: list[str] | None = Field(default=None, max_length=100)
+    occurred_at: datetime | None = None
+    valid_from: datetime | None = None
+    valid_to: datetime | None = None
+    confidence: float | None = Field(default=None, ge=0, le=1)
+    importance: float | None = Field(default=None, ge=0, le=1)
+    status: MemoryStatus | None = None
+    entity_ids: list[str] | None = Field(default=None, max_length=100)
+    project_ids: list[str] | None = Field(default=None, max_length=100)
+    change_reason: str | None = Field(default=None, max_length=1_000)
 
 
 class Memory(MemoryCreate):
     id: str
+    version: int = 1
     created_at: datetime
     updated_at: datetime
+
+
+class EntityCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=500)
+    entity_type: str = Field(min_length=1, max_length=100)
+    description: str = Field(default="", max_length=20_000)
+    aliases: list[str] = Field(default_factory=list, max_length=100)
+    attributes: dict[str, Any] = Field(default_factory=dict)
+    confidence: float = Field(default=1.0, ge=0, le=1)
+
+
+class EntityUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=500)
+    entity_type: str | None = Field(default=None, min_length=1, max_length=100)
+    description: str | None = Field(default=None, max_length=20_000)
+    aliases: list[str] | None = Field(default=None, max_length=100)
+    attributes: dict[str, Any] | None = None
+    confidence: float | None = Field(default=None, ge=0, le=1)
+    status: Literal["active", "needs_review", "archived"] | None = None
+    change_reason: str | None = Field(default=None, max_length=1_000)
+
+
+class EntityLinkCreate(BaseModel):
+    source_entity_id: str = Field(min_length=1, max_length=100)
+    target_entity_id: str = Field(min_length=1, max_length=100)
+    relationship_type: str = Field(min_length=1, max_length=100)
+    description: str = Field(default="", max_length=10_000)
+    source_memory_id: str | None = Field(default=None, max_length=100)
+    confidence: float = Field(default=1.0, ge=0, le=1)
 
 
 class ProjectCreate(BaseModel):
@@ -154,6 +222,8 @@ class ChatResponse(BaseModel):
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
     timings: dict[str, Any] = Field(default_factory=dict)
+    retrieval_id: str | None = None
+    sources: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class AgentConfigCreate(BaseModel):
@@ -226,6 +296,19 @@ class SettingsPatch(BaseModel):
     llm_model: str | None = None
     llm_warmup_on_start: bool | None = None
     llm_reasoning_effort: Literal["none", "low", "medium", "high"] | None = None
+    embedding_model: str | None = None
+    embedding_base_url: str | None = None
+    embedding_batch_size: int | None = Field(default=None, ge=1, le=128)
+    embedding_auto_index: bool | None = None
+    embedding_index_paused: bool | None = None
+    embedding_preprocessing_version: str | None = Field(default=None, min_length=1, max_length=100)
+    rag_top_k: int | None = Field(default=None, ge=1, le=50)
+    rag_context_chars: int | None = Field(default=None, ge=1_000, le=100_000)
+    document_chunk_chars: int | None = Field(default=None, ge=400, le=20_000)
+    document_chunk_overlap: int | None = Field(default=None, ge=0, le=5_000)
+    memory_auto_save_mode: Literal["explicit", "conservative", "balanced", "extended"] | None = None
+    memory_consolidation_enabled: bool | None = None
+    memory_consolidation_batch_size: int | None = Field(default=None, ge=10, le=5_000)
     telegram_enabled: bool | None = None
     telegram_allowed_user_ids: list[int] | None = None
     telegram_proxy_mode: Literal["direct", "http", "socks5"] | None = None
@@ -256,6 +339,7 @@ class StoragePathRequest(BaseModel):
 
 class StorageExportRequest(BaseModel):
     path: str = Field(min_length=1, max_length=32_000)
+    format: Literal["json", "markdown"] = "json"
 
 
 class StorageCleanupRequest(BaseModel):

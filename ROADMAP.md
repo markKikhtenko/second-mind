@@ -82,10 +82,13 @@
 
 ## 0.5 — Retrieval and knowledge
 
-- [ ] Local embedding adapter and hybrid semantic/lexical ranking
-- [ ] OCR for screenshots and scanned PDFs
-- [ ] RAG quality evaluation and source-aware answers
-- [ ] Large-library indexing and performance targets
+- [x] Local embedding adapter and hybrid semantic/lexical/entity ranking
+- [x] Source-aware RAG with bounded context and retrieval provenance
+- [x] Versioned knowledge lifecycle, entities, aliases and typed relations
+- [x] Document chunks with page/section provenance and background indexing
+- [x] Memory Center, entity cards, filtered local graph and index controls
+- [x] Large-library benchmarks at 1,000, 10,000 and 50,000 records
+- [ ] Optional OCR for screenshots and scanned PDFs after a local component is selected
 
 ## 0.6 — Extensibility and integrations
 
