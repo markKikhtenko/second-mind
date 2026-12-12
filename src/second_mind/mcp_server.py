@@ -3,12 +3,15 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 
 from .container import Container
 from .tools import ToolContext
 
-mcp = FastMCP("Second Mind", instructions="Local tasks, memory, notes, reminders and documents")
+mcp = MCPServer(
+    "Second Mind",
+    instructions="Local tasks, memory, notes, reminders, documents and authorized integrations",
+)
 _container: Container | None = None
 _lock = asyncio.Lock()
 
@@ -250,6 +253,116 @@ async def get_knowledge_summary(entity_id: str | None = None) -> dict[str, Any]:
 async def send_telegram_message(user_id: str, text: str) -> dict[str, Any]:
     """Send a message to an allowlisted Telegram user."""
     return await execute("send_telegram_message", locals())
+
+
+@mcp.tool()
+async def list_calendars() -> dict[str, Any]:
+    """List authorized Google calendars."""
+    return await execute("integration__google_calendar__list_calendars", {})
+
+
+@mcp.tool()
+async def list_calendar_events(
+    calendar_id: str = "primary",
+    range_expression: str | None = None,
+    time_min: str | None = None,
+    time_max: str | None = None,
+    limit: int = 250,
+) -> dict[str, Any]:
+    """List events for an explicit backend-resolved period."""
+    return await execute("integration__google_calendar__list_events", locals())
+
+
+@mcp.tool()
+async def search_calendar_events(
+    query: str,
+    calendar_id: str = "primary",
+    range_expression: str | None = None,
+    time_min: str | None = None,
+    time_max: str | None = None,
+    limit: int = 50,
+) -> dict[str, Any]:
+    """Search existing events before changing or deleting one."""
+    return await execute("integration__google_calendar__search_events", locals())
+
+
+@mcp.tool()
+async def get_calendar_event(
+    event_id: str, calendar_id: str = "primary"
+) -> dict[str, Any]:
+    """Get one current event by an ID returned from search."""
+    return await execute("integration__google_calendar__get_event", locals())
+
+
+@mcp.tool()
+async def create_calendar_event(
+    summary: str,
+    calendar_id: str = "primary",
+    start_expression: str | None = None,
+    start: str | None = None,
+    end: str | None = None,
+    duration_minutes: int | None = None,
+    all_day: bool = False,
+    description: str | None = None,
+    location: str | None = None,
+    recurrence: list[str] | None = None,
+    idempotency_key: str | None = None,
+) -> dict[str, Any]:
+    """Create an event only with an explicit or configured duration."""
+    return await execute("integration__google_calendar__create_event", locals())
+
+
+@mcp.tool()
+async def update_calendar_event(
+    event_id: str,
+    calendar_id: str = "primary",
+    summary: str | None = None,
+    start_expression: str | None = None,
+    start: str | None = None,
+    end: str | None = None,
+    duration_minutes: int | None = None,
+    description: str | None = None,
+    location: str | None = None,
+    etag: str | None = None,
+) -> dict[str, Any]:
+    """Update an existing event found through search."""
+    return await execute("integration__google_calendar__update_event", locals())
+
+
+@mcp.tool()
+async def delete_calendar_event(
+    event_id: str,
+    calendar_id: str = "primary",
+    etag: str | None = None,
+) -> dict[str, Any]:
+    """Delete an existing event through backend confirmation policy."""
+    return await execute("integration__google_calendar__delete_event", locals())
+
+
+@mcp.tool()
+async def get_free_busy(
+    calendar_ids: list[str],
+    range_expression: str | None = None,
+    time_min: str | None = None,
+    time_max: str | None = None,
+) -> dict[str, Any]:
+    """Read free/busy ranges from Google Calendar."""
+    return await execute("integration__google_calendar__free_busy", locals())
+
+
+@mcp.tool()
+async def find_available_slots(
+    calendar_ids: list[str],
+    duration_minutes: int,
+    range_expression: str | None = None,
+    time_min: str | None = None,
+    time_max: str | None = None,
+    workday_start: str | None = None,
+    workday_end: str | None = None,
+    limit: int = 20,
+) -> dict[str, Any]:
+    """Calculate available slots in configured working hours."""
+    return await execute("integration__google_calendar__available_slots", locals())
 
 
 def main() -> None:

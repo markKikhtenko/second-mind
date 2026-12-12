@@ -50,6 +50,10 @@ jobs:
         shell: pwsh
         run: .\packaging\test_packaged_audio.ps1 -CoreDirectory dist\second-mind-core
 
+      - name: Verify packaged MCP round trip
+        shell: pwsh
+        run: .\packaging\test_packaged_mcp.ps1 -CoreDirectory dist\second-mind-core -McpDirectory dist\second-mind-mcp
+
       - name: Apply Authenticode signature when configured
         if: env.WINDOWS_SIGNING_CERTIFICATE_B64 != ''
         shell: pwsh

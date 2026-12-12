@@ -10,6 +10,7 @@ from . import __version__
 from .agent_engine import AgentEngineStore
 from .config import AppSettings, ConfigManager, SecretStore
 from .db import Database
+from .integrations import IntegrationManager
 from .llm import LMStudioProvider
 from .memory_engine import (
     EmbeddingEngine,
@@ -63,6 +64,7 @@ class Container:
         )
         self.documents = DocumentRepository(self.db)
         self.agent_engine = AgentEngineStore(self.db, self.settings)
+        self.integrations = IntegrationManager(self.db, self.settings, self.secrets)
         self.llm = LMStudioProvider(self.settings, self.secrets)
         self.model_lock = asyncio.Lock()
         self.embedding_engine = EmbeddingEngine(self.settings, self.secrets, self.llm)
@@ -89,7 +91,9 @@ class Container:
             entities=self.entities,
             memory_engine=self.memory_engine,
             control=self.agent_engine,
+            integrations=self.integrations,
         )
+        self.integrations.attach(self.tools, self.agent_engine)
         self.chat = ChatService(
             self.llm,
             self.conversations,
@@ -121,6 +125,7 @@ class Container:
     async def start(self) -> None:
         await self.db.initialize()
         await self.agent_engine.initialize()
+        await self.integrations.start()
         self.settings.attachments_dir.mkdir(parents=True, exist_ok=True)
         self.memory_engine.start()
         self.scheduler.start()
@@ -138,6 +143,7 @@ class Container:
             with suppress(asyncio.CancelledError):
                 await self._llm_warmup_task
         await self.memory_engine.stop()
+        await self.integrations.stop()
         await self.telegram.stop()
         await self.scheduler.stop()
 

@@ -4,9 +4,14 @@ Second Mind is a local-first personal AI assistant for Windows. It combines an i
 
 [Русская документация](README.md) · [Architecture](docs/architecture.md) · [Storage](docs/storage.md) · [Roadmap](ROADMAP.md) · [Security](SECURITY.md)
 
-## Version 0.5.0
+## Version 0.6.0
 
-Version 0.5.0 adds a local Memory Engine, independent embeddings, hybrid retrieval, source-aware RAG, an entity registry and knowledge graph, reversible knowledge history, document chunk indexing and Memory Center.
+Version 0.6.0 adds Integration Center, secure desktop OAuth, Google Calendar, an outbound MCP client, calendar synchronization and backend-controlled external tools while keeping the intelligence core local.
+
+| Integration Center | Calendar |
+| --- | --- |
+| ![Integration overview](docs/screenshots/v0.6.0/integrations-overview.png) | ![Calendar](docs/screenshots/v0.6.0/calendar.png) |
+| ![MCP servers](docs/screenshots/v0.6.0/mcp-servers.png) | ![External tool permissions](docs/screenshots/v0.6.0/integration-permissions.png) |
 
 | Dark | Light |
 | --- | --- |
@@ -29,7 +34,7 @@ Version 0.5.0 adds a local Memory Engine, independent embeddings, hybrid retriev
 - Assistant history, dynamically sized Markdown/code messages, full-copy actions, attachments, compact expandable traces, live stages and request cancellation.
 - Sequential orchestrator with deterministic routing, bounded context, relevant Skills, retries, timeouts, action limits and cancellation.
 - Personal, Memory, Task, Calendar, Document and Technical agents with persistent GUI configuration and import/export.
-- Thirty-one versioned standard `SKILL.md` files, including twelve retrieval and knowledge-management skills, with progressive disclosure and user overrides stored outside program files.
+- Forty-two versioned standard `SKILL.md` files covering knowledge, calendar scheduling, free/busy, integration routing, MCP discovery, confirmations and external-data validation.
 - Versioned knowledge records with provenance, lifecycle status, confidence, importance, temporal validity and reversible history.
 - Entity aliases, typed relations, manual merge/split and an interactive local graph backed only by SQLite.
 - Independent local embedding configuration over `/v1/embeddings`, Nomic query/document preprocessing and persistent incremental indexing.
@@ -40,6 +45,10 @@ Version 0.5.0 adds a local Memory Engine, independent embeddings, hybrid retriev
 - Search, filtering, sorting, record views and CRUD for tasks, memory, projects, documents, inbox and reminders.
 - LM Studio model discovery and connection testing against the unsaved address field, real model IDs/load status, optional startup/manual warmup, GPT-OSS Reasoning Effort, and separate LLM/embedding handling.
 - A deterministic Date Resolver handles relative dates, weekdays and calendar boundaries from verbatim model-extracted expressions; the model never owns calendar arithmetic.
+- Integration Center configures Google Calendar and third-party MCP servers without editing files or using PowerShell.
+- Google OAuth uses the system browser, loopback callback, PKCE/state and Windows Credential Manager token storage.
+- Day/week/month/list calendar views keep local reminders and external events distinct and display source and freshness.
+- The outbound MCP client supports stdio and Streamable HTTP through the official 2.x SDK. Imported commands remain disabled until explicitly approved; external tools must be enabled and assigned to agents.
 - `search_tasks` resolves human titles before updates; date-only task deadlines never invent a time.
 - SQLite Backup API support that is safe with WAL, scheduled backups, retention, integrity checks, export, restore, optimization, cleanup and staged storage relocation.
 - Windows Credential Manager secrets; plain-text backup and export files never include tokens.
@@ -47,7 +56,7 @@ Version 0.5.0 adds a local Memory Engine, independent embeddings, hybrid retriev
 
 ## Windows installation
 
-Download `Second-Mind-Setup-0.5.0.exe` from [GitHub Releases](https://github.com/markKikhtenko/second-mind/releases). Python is not required. Setup bundles Core, Desktop, MCP, the Skill library, the detached updater and all HTTP, TLS and SOCKS runtime dependencies. Existing shortcuts and autostart state are left untouched during an update.
+Download `Second-Mind-Setup-0.6.0.exe` from [GitHub Releases](https://github.com/markKikhtenko/second-mind/releases). Python is not required. Setup bundles Core, Desktop, inbound/outbound MCP support, the Skill library, the detached updater and all HTTP, TLS and SOCKS runtime dependencies. Existing shortcuts and autostart state are left untouched during an update.
 
 Program files are installed per user. Data remains under `%LOCALAPPDATA%\Second Mind\Second Mind`, so normal reinstall and uninstall preserve the database, attachments and settings.
 

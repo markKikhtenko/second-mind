@@ -1,5 +1,9 @@
 # Architecture
 
+Release-specific extensions: [Integration Manager](integration-manager.md),
+[OAuth/MCP security](security-integrations.md), [Google Calendar](google-calendar.md)
+and [outbound MCP Client](mcp-client.md).
+
 Second Mind is a modular monolith with separate Core and GUI processes. This avoids premature microservices while keeping bot availability independent from the window lifecycle.
 
 ```mermaid

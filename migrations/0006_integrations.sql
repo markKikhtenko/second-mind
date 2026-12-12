@@ -1,0 +1,10 @@
+-- Human-readable schema map for migration 6 embedded in second_mind.db.MIGRATIONS.
+-- The executable migration is authoritative and is applied automatically at Core startup.
+--
+-- v0.6.0 adds Integration Manager state, non-secret OAuth client metadata,
+-- namespaced external-tool metadata, MCP server configurations, operation history,
+-- MCP resource/prompt discovery, Google Calendar sync tokens and an explicitly
+-- stale-aware event cache. OAuth tokens, client secrets and MCP credentials are
+-- intentionally absent: they live in Windows Credential Manager through SecretStore.
+--
+-- Existing v0.5.0 tables are not rewritten or destructively migrated.

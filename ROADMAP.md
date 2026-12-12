@@ -92,7 +92,16 @@
 
 ## 0.6 — Extensibility and integrations
 
-- [ ] Sandboxed third-party MCP management and OAuth status
+- [x] Integration Manager, state machine, operation history, metrics and SQLite migration 6
+- [x] Integration Center with overview, catalog, OAuth, permissions, history and diagnostics
+- [x] Google Desktop OAuth with loopback, PKCE/state, refresh/revoke and Credential Manager storage
+- [x] Google Calendar read/write, search, free/busy, slots, recurrence and timezone-aware Desktop views
+- [x] Incremental calendar synchronization, external IDs, ETag conflicts and stale-aware cache
+- [x] Outbound MCP client for stdio and Streamable HTTP through the official SDK 2.x
+- [x] Safe MCP JSON import/export, explicit stdio approval and per-tool agent assignment
+- [x] Namespaced built-in/integration/MCP Tool Registry with backend policies and untrusted-data boundaries
+- [x] Calendar/integration/MCP Skills and shared Desktop/Telegram agent path
+- [ ] Full Windows AppContainer/VM isolation for untrusted local MCP executables (process control only in 0.6)
 - [ ] CalDAV/Outlook adapters behind explicit consent
 - [ ] Optional research provider with source capture
 

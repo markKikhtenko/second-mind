@@ -593,6 +593,149 @@ MIGRATIONS: list[tuple[int, str]] = [
             ON memory_consolidation_runs(created_at DESC);
         """,
     ),
+    (
+        6,
+        """
+        CREATE TABLE IF NOT EXISTS integrations (
+            id TEXT PRIMARY KEY,
+            provider TEXT NOT NULL,
+            name TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            integration_type TEXT NOT NULL,
+            config_version INTEGER NOT NULL DEFAULT 1,
+            state TEXT NOT NULL DEFAULT 'not_configured' CHECK(state IN (
+                'not_configured','disabled','connecting','connected',
+                'authorization_required','unavailable','limited','error'
+            )),
+            auth_method TEXT NOT NULL DEFAULT 'none',
+            enabled INTEGER NOT NULL DEFAULT 0,
+            config_json TEXT NOT NULL DEFAULT '{}',
+            permissions_json TEXT NOT NULL DEFAULT '{}',
+            timeouts_json TEXT NOT NULL DEFAULT '{}',
+            retry_policy_json TEXT NOT NULL DEFAULT '{}',
+            metrics_json TEXT NOT NULL DEFAULT '{}',
+            last_error TEXT,
+            last_connected_at TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_integrations_provider_state
+            ON integrations(provider,state,updated_at DESC);
+
+        CREATE TABLE IF NOT EXISTS oauth_clients (
+            integration_id TEXT PRIMARY KEY REFERENCES integrations(id) ON DELETE CASCADE,
+            provider TEXT NOT NULL,
+            client_id TEXT NOT NULL,
+            scopes_json TEXT NOT NULL DEFAULT '[]',
+            status TEXT NOT NULL DEFAULT 'configured',
+            expires_at TEXT,
+            last_error TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS integration_tools (
+            id TEXT PRIMARY KEY,
+            integration_id TEXT NOT NULL REFERENCES integrations(id) ON DELETE CASCADE,
+            remote_name TEXT NOT NULL,
+            display_name TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            input_schema_json TEXT NOT NULL DEFAULT '{}',
+            output_schema_json TEXT NOT NULL DEFAULT '{}',
+            operation_type TEXT NOT NULL DEFAULT 'read',
+            enabled INTEGER NOT NULL DEFAULT 0,
+            available INTEGER NOT NULL DEFAULT 0,
+            metadata_json TEXT NOT NULL DEFAULT '{}',
+            last_error TEXT,
+            updated_at TEXT NOT NULL,
+            UNIQUE(integration_id,remote_name)
+        );
+        CREATE INDEX IF NOT EXISTS idx_integration_tools_source
+            ON integration_tools(integration_id,enabled,available);
+
+        CREATE TABLE IF NOT EXISTS integration_operations (
+            id TEXT PRIMARY KEY,
+            integration_id TEXT NOT NULL REFERENCES integrations(id) ON DELETE CASCADE,
+            tool_id TEXT,
+            action TEXT NOT NULL,
+            status TEXT NOT NULL,
+            duration_ms INTEGER,
+            retry_count INTEGER NOT NULL DEFAULT 0,
+            http_status INTEGER,
+            idempotency_key TEXT,
+            request_json TEXT NOT NULL DEFAULT '{}',
+            result_json TEXT NOT NULL DEFAULT '{}',
+            error TEXT,
+            started_at TEXT NOT NULL,
+            finished_at TEXT
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_integration_operation_idempotency
+            ON integration_operations(integration_id,idempotency_key)
+            WHERE idempotency_key IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS idx_integration_operations_started
+            ON integration_operations(started_at DESC);
+
+        CREATE TABLE IF NOT EXISTS mcp_servers (
+            id TEXT PRIMARY KEY,
+            integration_id TEXT NOT NULL UNIQUE REFERENCES integrations(id) ON DELETE CASCADE,
+            name TEXT NOT NULL,
+            transport TEXT NOT NULL CHECK(transport IN ('stdio','streamable_http')),
+            url TEXT,
+            command TEXT,
+            args_json TEXT NOT NULL DEFAULT '[]',
+            cwd TEXT,
+            env_json TEXT NOT NULL DEFAULT '{}',
+            auth_type TEXT NOT NULL DEFAULT 'none',
+            executable_approved INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS integration_resources (
+            id TEXT PRIMARY KEY,
+            integration_id TEXT NOT NULL REFERENCES integrations(id) ON DELETE CASCADE,
+            resource_type TEXT NOT NULL CHECK(resource_type IN ('resource','prompt')),
+            remote_id TEXT NOT NULL,
+            name TEXT NOT NULL DEFAULT '',
+            description TEXT NOT NULL DEFAULT '',
+            metadata_json TEXT NOT NULL DEFAULT '{}',
+            updated_at TEXT NOT NULL,
+            UNIQUE(integration_id,resource_type,remote_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS calendar_sync_state (
+            integration_id TEXT NOT NULL REFERENCES integrations(id) ON DELETE CASCADE,
+            calendar_id TEXT NOT NULL,
+            sync_token TEXT,
+            status TEXT NOT NULL DEFAULT 'idle',
+            last_full_sync_at TEXT,
+            last_incremental_sync_at TEXT,
+            last_error TEXT,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY(integration_id,calendar_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS calendar_event_cache (
+            integration_id TEXT NOT NULL REFERENCES integrations(id) ON DELETE CASCADE,
+            calendar_id TEXT NOT NULL,
+            event_id TEXT NOT NULL,
+            etag TEXT,
+            status TEXT NOT NULL DEFAULT 'confirmed',
+            summary TEXT NOT NULL DEFAULT '',
+            start_at TEXT,
+            end_at TEXT,
+            all_day INTEGER NOT NULL DEFAULT 0,
+            recurring_event_id TEXT,
+            deleted INTEGER NOT NULL DEFAULT 0,
+            payload_json TEXT NOT NULL DEFAULT '{}',
+            synced_at TEXT NOT NULL,
+            stale_after TEXT NOT NULL,
+            PRIMARY KEY(integration_id,calendar_id,event_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_calendar_cache_range
+            ON calendar_event_cache(integration_id,calendar_id,start_at,end_at,deleted);
+        """,
+    ),
 ]
 
 

@@ -25,6 +25,11 @@ def main() -> None:
         action="store_true",
         help="Capture the v0.5.0 Memory Center release views from a running isolated Core.",
     )
+    parser.add_argument(
+        "--v060",
+        action="store_true",
+        help="Capture the v0.6.0 Integrations and Calendar release views.",
+    )
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
 
@@ -62,6 +67,14 @@ def main() -> None:
             ("dark", "memory", "knowledge-graph"),
             ("dark", "settings", "embedding-settings"),
         ]
+    elif args.v060:
+        captures = [
+            ("dark", "integrations", "connected-services"),
+            ("dark", "integrations", "integrations-overview"),
+            ("dark", "integrations", "mcp-servers"),
+            ("dark", "integrations", "integration-permissions"),
+            ("dark", "calendar", "calendar"),
+        ]
     if args.pages:
         requested = {value.strip() for value in args.pages.split(",") if value.strip()}
         captures = [item for item in captures if item[1] in requested or item[2] in requested]
@@ -88,6 +101,14 @@ def main() -> None:
             window.pages["memory"].tabs.setCurrentIndex(3)
         elif capture_name == "embedding-settings":
             window.pages["settings"].tabs.setCurrentIndex(1)
+        elif capture_name == "connected-services":
+            window.pages["integrations"].tabs.setCurrentIndex(1)
+        elif capture_name == "integrations-overview":
+            window.pages["integrations"].tabs.setCurrentIndex(0)
+        elif capture_name == "mcp-servers":
+            window.pages["integrations"].tabs.setCurrentIndex(3)
+        elif capture_name == "integration-permissions":
+            window.pages["integrations"].tabs.setCurrentIndex(5)
 
         if page == "assistant":
             chat = window.pages["assistant"]
@@ -134,7 +155,11 @@ def main() -> None:
                 dialog.show()
                 app.processEvents()
                 target = dialog
-            filename = f"{capture_name}.png" if args.v050 else f"{capture_name}-{mode}.png"
+            filename = (
+                f"{capture_name}.png"
+                if args.v050 or args.v060
+                else f"{capture_name}-{mode}.png"
+            )
             destination = args.output / filename
             if not target.grab().save(str(destination), "PNG"):
                 raise RuntimeError(f"Cannot save {destination}")
@@ -143,7 +168,7 @@ def main() -> None:
             print(destination)
             QTimer.singleShot(200, lambda: capture(index + 1))
 
-        wait_ms = 7000 if page == "overview" else 3500 if args.v050 else 2200
+        wait_ms = 7000 if page == "overview" else 3500 if args.v050 or args.v060 else 2200
         QTimer.singleShot(wait_ms, save)
 
     QTimer.singleShot(500, capture)

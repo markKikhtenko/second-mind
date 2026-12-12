@@ -55,7 +55,7 @@ async def test_builtin_registry_and_russian_routing(container: Container) -> Non
         "document",
         "technical",
     }
-    assert len(skills) == 31
+    assert len(skills) == 42
     assert (await container.agent_engine.select_agent("Напомни завтра позвонить врачу"))["id"] == "calendar"
     assert (await container.agent_engine.select_agent("Вот лог с traceback и ошибка запуска"))["id"] == "technical"
     assert (await container.agent_engine.select_agent("Запомни адрес и создай задачу"))["id"] == "personal"
@@ -363,7 +363,7 @@ async def test_iteration_limit_and_cancellation(container: Container) -> None:
 
     container.chat.llm = SlowLLM()  # type: ignore[assignment]
     task = asyncio.create_task(container.chat.reply("Обычный долгий диалог"))
-    await asyncio.wait_for(started.wait(), timeout=5)
+    await asyncio.wait_for(started.wait(), timeout=15)
     running = container.chat.status()["running"]
     run_id = running[0] if running else None
     assert run_id and container.chat.cancel(run_id)

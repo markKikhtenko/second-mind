@@ -4,6 +4,40 @@ All notable changes follow Keep a Changelog. Versions use Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-12
+
+### Added
+
+- Unified Integration Manager with persisted state, permissions, timeouts, retry policy, metrics, redacted operation history and migration 6.
+- Functional Desktop Integration Center for overview, connected services, catalog, OAuth, MCP servers, permissions, history and diagnostics.
+- Google Desktop OAuth through the system browser with loopback callback, PKCE, state verification, token refresh/revocation and Credential Manager storage.
+- Google Calendar provider for calendar/event listing, search, create, update, move, delete, all-day/recurring events, reminders, free/busy and available-slot calculation.
+- Day, week, month and event-list calendar views combining explicitly distinct local reminders and Google events with source, filters and freshness state.
+- Incremental Calendar sync with external IDs, sync-token expiry recovery, deleted-event handling, ETag conflicts and stale-aware local caching.
+- Outbound MCP Client for stdio and Streamable HTTP using the official MCP SDK 2.x, with tools/resources/prompts discovery, reconnect, cancellation and list-change refresh.
+- Safe MCP JSON import/export, explicit local-command approval, Credential Manager secret references, per-tool enablement and agent assignment.
+- Eleven calendar/integration/MCP Skills and Russian scenarios, bringing the built-in library to 42 Skills.
+- Reproducible real-protocol MCP stdio/HTTP fixtures plus OAuth, calendar policy, idempotency and migration regressions.
+
+### Changed
+
+- Tool Registry now reports source metadata and supports namespaced integration/MCP tools without loading every external schema into every agent context.
+- Calendar and Personal agents can route authorized Google Calendar requests through the same Core path used by Desktop and Telegram.
+- Monitoring separates LLM inference, local-tool and external-tool time and exposes integration/MCP health in Core diagnostics.
+- The incoming MCP Server was migrated from the v1 FastMCP API to MCPServer in SDK 2.x and now exposes calendar operations.
+
+### Security
+
+- OAuth access/refresh tokens, Google Client Secret and MCP credentials are never written to SQLite, JSON exports or diagnostic logs.
+- Imported stdio commands are disabled and unapproved; Second Mind documents that process/environment control is not a full Windows sandbox.
+- External MCP descriptions, schemas, resources, prompts and results are bounded and explicitly treated as untrusted data that cannot grant permissions or alter system policy.
+- Calendar mutations use deterministic event IDs for ambiguous network outcomes, ETag conflict checks and `sendUpdates=none` by default.
+
+### Testing
+
+- Automated coverage distinguishes mocked Google/OAuth endpoints from real MCP protocol sessions.
+- Local Bionic on `127.0.0.1:1235` was unavailable during the release run; GPT-OSS/Nomic real-runtime checks remain explicitly unverified rather than replaced by mocks.
+
 ## [0.5.0] - 2026-12-04
 
 ### Added

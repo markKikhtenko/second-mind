@@ -15,7 +15,7 @@ import time
 import uuid
 from collections.abc import Callable
 from contextlib import suppress
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -53,6 +53,7 @@ from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
     QComboBox,
+    QDateEdit,
     QDateTimeEdit,
     QDialog,
     QDialogButtonBox,
@@ -2641,6 +2642,468 @@ class RemindersPage(RecordsPage):
                 lambda _value: self.refresh(),
             )
 
+
+class CalendarEventDialog(QDialog):
+    def __init__(
+        self,
+        parent: QWidget,
+        calendars: list[dict[str, Any]],
+        row: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Изменить событие" if row else "Новое событие Google Calendar")
+        self.resize(620, 560)
+        layout = QVBoxLayout(self)
+        form = QFormLayout()
+        self.calendar = QComboBox()
+        for item in calendars:
+            self.calendar.addItem(
+                str(item.get("summaryOverride") or item.get("summary") or item.get("id")),
+                item.get("id"),
+            )
+        self.calendar.setCurrentIndex(
+            max(0, self.calendar.findData((row or {}).get("calendar_id", "primary")))
+        )
+        self.summary = QLineEdit(str((row or {}).get("summary", "")))
+        self.description = QPlainTextEdit(str((row or {}).get("description", "")))
+        self.description.setMaximumHeight(100)
+        self.location = QLineEdit(str((row or {}).get("location", "")))
+        self.start = QDateTimeEdit(QDateTime.currentDateTime().addSecs(3600))
+        self.end = QDateTimeEdit(QDateTime.currentDateTime().addSecs(7200))
+        for editor in (self.start, self.end):
+            editor.setCalendarPopup(True)
+            editor.setDisplayFormat("dd.MM.yyyy HH:mm")
+        event_start = (row or {}).get("start") or {}
+        event_end = (row or {}).get("end") or {}
+        all_day = "date" in event_start and "dateTime" not in event_start
+        for editor, value in (
+            (self.start, event_start.get("dateTime") or event_start.get("date")),
+            (self.end, event_end.get("dateTime") or event_end.get("date")),
+        ):
+            if value:
+                parsed = QDateTime.fromString(str(value), Qt.DateFormat.ISODate)
+                if parsed.isValid():
+                    editor.setDateTime(parsed.toLocalTime())
+        self.all_day = QCheckBox("Событие на весь день")
+        self.all_day.setChecked(all_day)
+        self.recurrence = QLineEdit(
+            "; ".join((row or {}).get("recurrence") or [])
+        )
+        self.recurrence.setPlaceholderText("Например: RRULE:FREQ=WEEKLY;BYDAY=MO")
+        self.reminder_minutes = QSpinBox()
+        self.reminder_minutes.setRange(0, 10080)
+        self.reminder_minutes.setSpecialValueText("По умолчанию календаря")
+        self.send_updates = QComboBox()
+        self.send_updates.addItem("Не отправлять приглашения", "none")
+        self.send_updates.addItem("Отправить всем участникам", "all")
+        self.send_updates.addItem("Только внешним участникам", "externalOnly")
+        form.addRow("Календарь", self.calendar)
+        form.addRow("Название", self.summary)
+        form.addRow("Начало", self.start)
+        form.addRow("Конец", self.end)
+        form.addRow("Тип", self.all_day)
+        form.addRow("Место", self.location)
+        form.addRow("Описание", self.description)
+        form.addRow("Повтор", self.recurrence)
+        form.addRow("Напомнить за, минут", self.reminder_minutes)
+        form.addRow("Уведомления участникам", self.send_updates)
+        layout.addLayout(form)
+        warning = QLabel(
+            "Начало и конец сохраняются явно. Приглашения не отправляются, пока вы не выберете это действие."
+        )
+        warning.setProperty("role", "muted")
+        warning.setWordWrap(True)
+        layout.addWidget(warning)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def payload(self) -> dict[str, Any]:
+        if not self.summary.text().strip():
+            raise ValueError("Введите название события.")
+        if self.end.dateTime() <= self.start.dateTime():
+            raise ValueError("Конец события должен быть позже начала.")
+        payload: dict[str, Any] = {
+            "calendar_id": self.calendar.currentData() or "primary",
+            "summary": self.summary.text().strip(),
+            "description": self.description.toPlainText().strip() or None,
+            "location": self.location.text().strip() or None,
+            "all_day": self.all_day.isChecked(),
+            "send_updates": self.send_updates.currentData(),
+        }
+        if self.all_day.isChecked():
+            payload["start"] = self.start.date().toString(Qt.DateFormat.ISODate)
+            payload["end"] = self.end.date().toString(Qt.DateFormat.ISODate)
+        else:
+            payload["start"] = self.start.dateTime().toUTC().toString(Qt.DateFormat.ISODate)
+            payload["end"] = self.end.dateTime().toUTC().toString(Qt.DateFormat.ISODate)
+        recurrence = [
+            value.strip()
+            for value in self.recurrence.text().split(";")
+            if value.strip()
+        ]
+        if recurrence:
+            # Keep RRULE semicolons intact when the field contains one complete rule.
+            raw = self.recurrence.text().strip()
+            payload["recurrence"] = [raw] if raw.upper().startswith("RRULE:") else recurrence
+        if self.reminder_minutes.value():
+            payload["reminders"] = {
+                "useDefault": False,
+                "overrides": [
+                    {"method": "popup", "minutes": self.reminder_minutes.value()}
+                ],
+            }
+        return {key: value for key, value in payload.items() if value is not None}
+
+
+class CalendarPage(BasePage):
+    def __init__(self, client: ApiClient, theme: ThemeManager) -> None:
+        super().__init__(
+            client,
+            theme,
+            "Календарь",
+            "Локальные напоминания и события Google Calendar без смешивания сущностей.",
+        )
+        self.actions.addWidget(self.button("Обновить", "refresh", self.refresh))
+        self.actions.addWidget(self.button("Синхронизировать", "download", self.sync))
+        controls = QHBoxLayout()
+        self.mode = QComboBox()
+        for value, label in (
+            ("day", "День"),
+            ("week", "Неделя"),
+            ("month", "Месяц"),
+            ("list", "Список событий"),
+        ):
+            self.mode.addItem(label, value)
+        self.anchor = QDateEdit(QDate.currentDate())
+        self.anchor.setCalendarPopup(True)
+        self.anchor.setDisplayFormat("dd.MM.yyyy")
+        self.source = QComboBox()
+        self.source.addItem("Все источники", "all")
+        self.source.addItem("Google Calendar", "google")
+        self.source.addItem("Локальные напоминания", "local")
+        self.calendar_filter = QComboBox()
+        self.calendar_filter.addItem("Все календари", "all")
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Поиск событий…")
+        for widget in (self.mode, self.anchor, self.source, self.calendar_filter):
+            if isinstance(widget, QComboBox):
+                widget.currentIndexChanged.connect(lambda _value: self.refresh())
+            else:
+                widget.dateChanged.connect(lambda _value: self.refresh())
+        self.search.returnPressed.connect(self.refresh)
+        controls.addWidget(QLabel("Режим"))
+        controls.addWidget(self.mode)
+        controls.addWidget(self.anchor)
+        controls.addWidget(self.source)
+        controls.addWidget(self.calendar_filter)
+        controls.addWidget(self.search, 1)
+        self.layout.addLayout(controls)
+        actions = QHBoxLayout()
+        actions.addWidget(self.button("Событие Google", "plus", self.create_external))
+        actions.addWidget(self.button("Локальное напоминание", "calendar", self.create_local))
+        actions.addWidget(self.button("Изменить", "edit", self.edit_selected))
+        actions.addWidget(self.button("Удалить", "delete", self.delete_selected, kind="ghost"))
+        actions.addStretch()
+        self.layout.addLayout(actions)
+        self.status = QLabel("Загрузка календаря…")
+        self.status.setProperty("role", "muted")
+        self.status.setWordWrap(True)
+        self.layout.addWidget(self.status)
+        self.table = QTableWidget(0, 6)
+        self.table.setHorizontalHeaderLabels(
+            ["Когда", "Событие", "Источник", "Календарь / канал", "Статус", "Синхронизация"]
+        )
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setAlternatingRowColors(True)
+        self.table.verticalHeader().setVisible(False)
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self.layout.addWidget(self.table, 1)
+        self.rows: list[dict[str, Any]] = []
+        self.calendars: list[dict[str, Any]] = []
+        self.integration: dict[str, Any] | None = None
+
+    def _range(self) -> tuple[datetime, datetime]:
+        selected = date(
+            self.anchor.date().year(), self.anchor.date().month(), self.anchor.date().day()
+        )
+        mode = self.mode.currentData()
+        if mode == "week":
+            selected -= timedelta(days=selected.weekday())
+            end = selected + timedelta(days=7)
+        elif mode == "month":
+            selected = selected.replace(day=1)
+            end = (selected.replace(day=28) + timedelta(days=4)).replace(day=1)
+        elif mode == "list":
+            selected -= timedelta(days=30)
+            end = selected + timedelta(days=395)
+        else:
+            end = selected + timedelta(days=1)
+        zone = datetime.now().astimezone().tzinfo
+        return (
+            datetime.combine(selected, datetime.min.time(), zone),
+            datetime.combine(end, datetime.min.time(), zone),
+        )
+
+    def refresh(self) -> None:
+        start, end = self._range()
+        query = self.search.text().strip()
+
+        def operation() -> dict[str, Any]:
+            integrations = self.client.request("GET", "/integrations")
+            google = next(
+                (item for item in integrations if item.get("id") == "google-calendar"),
+                None,
+            )
+            local = self.client.request("GET", "/reminders", params={"limit": 500})
+            calendars: list[dict[str, Any]] = []
+            external: dict[str, Any] = {"events": [], "fresh": True}
+            if google and google.get("enabled") and google.get("state") == "connected":
+                calendars_result = self.client.request("GET", "/calendar/calendars")
+                calendars = calendars_result.get("calendars") or []
+                selected_calendar = self.calendar_filter.currentData()
+                calendar_ids = (
+                    [str(item["id"]) for item in calendars if item.get("id")]
+                    if selected_calendar in {None, "all"}
+                    else [str(selected_calendar)]
+                ) or ["primary"]
+                calendar_names = {
+                    str(item.get("id")): str(item.get("summary") or item.get("id"))
+                    for item in calendars
+                }
+                merged_events: list[dict[str, Any]] = []
+                fresh = True
+                warnings: list[str] = []
+                for calendar_id in calendar_ids:
+                    params: dict[str, Any] = {
+                        "calendar_id": calendar_id,
+                        "time_min": start.isoformat(),
+                        "time_max": end.isoformat(),
+                        "limit": 1000,
+                    }
+                    if query:
+                        params["q"] = query
+                    result = self.client.request("GET", "/calendar/events", params=params)
+                    fresh = fresh and bool(result.get("fresh", True))
+                    if result.get("warning"):
+                        warnings.append(str(result["warning"]))
+                    for event in result.get("events") or []:
+                        merged_events.append(
+                            {
+                                **event,
+                                "_calendar_id": calendar_id,
+                                "_calendar_name": calendar_names.get(calendar_id, calendar_id),
+                            }
+                        )
+                external = {
+                    "events": merged_events,
+                    "fresh": fresh,
+                    "warning": "; ".join(dict.fromkeys(warnings)),
+                }
+            return {
+                "integration": google,
+                "local": local,
+                "calendars": calendars,
+                "external": external,
+                "start": start,
+                "end": end,
+            }
+
+        self.work(operation, self.render)
+
+    def render(self, value: dict[str, Any]) -> None:
+        self.integration = value["integration"]
+        self.calendars = value["calendars"]
+        selected_calendar = self.calendar_filter.currentData()
+        self.calendar_filter.blockSignals(True)
+        self.calendar_filter.clear()
+        self.calendar_filter.addItem("Все календари", "all")
+        for calendar in self.calendars:
+            self.calendar_filter.addItem(
+                str(calendar.get("summary") or calendar.get("id")), calendar.get("id")
+            )
+        self.calendar_filter.setCurrentIndex(
+            max(0, self.calendar_filter.findData(selected_calendar))
+        )
+        self.calendar_filter.blockSignals(False)
+        start: datetime = value["start"]
+        end: datetime = value["end"]
+        source = self.source.currentData()
+        rows: list[dict[str, Any]] = []
+        if source in {"all", "local"}:
+            for reminder in value["local"]:
+                try:
+                    due = datetime.fromisoformat(str(reminder.get("due_at")).replace("Z", "+00:00"))
+                except (TypeError, ValueError):
+                    continue
+                if start.astimezone() <= due.astimezone() < end.astimezone():
+                    rows.append(
+                        {
+                            "kind": "local",
+                            "id": reminder["id"],
+                            "when": reminder.get("due_at"),
+                            "title": reminder.get("text"),
+                            "source": "Локально",
+                            "calendar": "Telegram" if reminder.get("target_transport") == "telegram" else "Приложение",
+                            "status": reminder.get("status"),
+                            "sync": "Не требуется",
+                            "raw": reminder,
+                        }
+                    )
+        external = value["external"]
+        if source in {"all", "google"}:
+            for event in external.get("events") or []:
+                begin = event.get("start") or {}
+                rows.append(
+                    {
+                        "kind": "google",
+                        "id": event.get("id"),
+                        "when": begin.get("dateTime") or begin.get("date"),
+                        "title": event.get("summary") or "Без названия",
+                        "source": "Google Calendar",
+                        "calendar": event.get("_calendar_name")
+                        or event.get("organizer", {}).get("displayName")
+                        or "Google",
+                        "status": event.get("status"),
+                        "sync": "Актуально" if external.get("fresh", True) else "Кэш устарел",
+                        "calendar_id": event.get("_calendar_id") or "primary",
+                        "raw": event,
+                    }
+                )
+        rows.sort(key=lambda item: str(item.get("when") or ""))
+        self.rows = rows
+        self.table.setRowCount(len(rows))
+        for row_index, row in enumerate(rows):
+            values = (
+                local_due(row["when"]),
+                row["title"],
+                row["source"],
+                row["calendar"],
+                human_status(row["status"]),
+                row["sync"],
+            )
+            for column, rendered in enumerate(values):
+                item = QTableWidgetItem(str(rendered or "—"))
+                item.setData(Qt.ItemDataRole.UserRole, row)
+                self.table.setItem(row_index, column, item)
+        if not self.integration or not self.integration.get("enabled"):
+            self.status.setText(
+                "Google Calendar не подключён. Локальные напоминания продолжают работать. "
+                "Настройте подключение в разделе «Интеграции»."
+            )
+        elif not external.get("fresh", True):
+            self.status.setText(
+                "Показан локальный кэш Google Calendar; данные могут быть устаревшими. "
+                + str(external.get("warning") or "")
+            )
+        else:
+            self.status.setText(f"Записей в выбранном периоде: {len(rows)}")
+
+    def _selected(self) -> dict[str, Any] | None:
+        row = self.table.currentRow()
+        item = self.table.item(row, 0) if row >= 0 else None
+        return item.data(Qt.ItemDataRole.UserRole) if item else None
+
+    def create_local(self) -> None:
+        dialog = ReminderDialog(self)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.work(
+                lambda: self.client.request("POST", "/reminders", json=dialog.payload(True)),
+                lambda _value: self.refresh(),
+            )
+
+    def create_external(self) -> None:
+        if not self.integration or not self.integration.get("enabled"):
+            QMessageBox.information(
+                self, "Google Calendar", "Сначала подключите Google Calendar в разделе «Интеграции»."
+            )
+            return
+        dialog = CalendarEventDialog(self, self.calendars)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        try:
+            payload = dialog.payload()
+        except ValueError as exc:
+            self.show_error(str(exc))
+            return
+        self.work(
+            lambda: self.client.request("POST", "/calendar/events", json=payload),
+            lambda _value: self.refresh(),
+        )
+
+    def edit_selected(self) -> None:
+        row = self._selected()
+        if not row:
+            return
+        if row["kind"] == "local":
+            dialog = ReminderDialog(self, row["raw"])
+            if dialog.exec() == QDialog.DialogCode.Accepted:
+                self.work(
+                    lambda: self.client.request(
+                        "PATCH", f"/reminders/{row['id']}", json=dialog.payload(False)
+                    ),
+                    lambda _value: self.refresh(),
+                )
+            return
+        dialog = CalendarEventDialog(
+            self,
+            self.calendars,
+            {**row["raw"], "calendar_id": row.get("calendar_id")},
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        try:
+            payload = dialog.payload()
+        except ValueError as exc:
+            self.show_error(str(exc))
+            return
+        calendar_id = payload.pop("calendar_id")
+        self.work(
+            lambda: self.client.request(
+                "PATCH",
+                f"/calendar/events/{row['id']}",
+                json={**payload, "calendar_id": calendar_id, "etag": row["raw"].get("etag")},
+            ),
+            lambda _value: self.refresh(),
+        )
+
+    def delete_selected(self) -> None:
+        row = self._selected()
+        if not row:
+            return
+        question = (
+            "Удалить локальное напоминание?"
+            if row["kind"] == "local"
+            else f"Удалить событие «{row['title']}» из Google Calendar?"
+        )
+        if QMessageBox.question(self, "Подтверждение удаления", question) != QMessageBox.StandardButton.Yes:
+            return
+        if row["kind"] == "local":
+            def operation() -> Any:
+                return self.client.request("DELETE", f"/reminders/{row['id']}")
+        else:
+            def operation() -> Any:
+                return self.client.request(
+                    "DELETE",
+                    f"/calendar/events/{row['id']}",
+                    params={
+                        "calendar_id": row.get("calendar_id", "primary"),
+                        "etag": row["raw"].get("etag"),
+                    },
+                )
+        self.work(operation, lambda _value: self.refresh())
+
+    def sync(self) -> None:
+        self.work(
+            lambda: self.client.request("POST", "/calendar/sync", json={}),
+            lambda _value: self.refresh(),
+        )
+
     def edit_record(self) -> None:
         row = self.require_selected()
         if not row:
@@ -3425,6 +3888,730 @@ class TelegramPage(BasePage):
 
         self.work(
             lambda: self.client.request("GET", f"/telegram/outbox/{outbox_id}"), show
+        )
+
+
+class GoogleIntegrationDialog(QDialog):
+    def __init__(self, parent: QWidget, integration: dict[str, Any]) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Настройка Google Calendar")
+        self.resize(650, 610)
+        config = integration.get("config") or {}
+        permissions = integration.get("permissions") or {}
+        oauth = integration.get("oauth") or {}
+        layout = QVBoxLayout(self)
+        intro = QLabel(
+            "Укажите OAuth Client ID типа Desktop app из Google Cloud Console. "
+            "Second Mind не может зарегистрировать OAuth-приложение вместо вас."
+        )
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+        form = QFormLayout()
+        self.client_id = QLineEdit(str(oauth.get("client_id") or ""))
+        self.client_secret = QLineEdit()
+        self.client_secret.setEchoMode(QLineEdit.EchoMode.Password)
+        self.client_secret.setPlaceholderText(
+            "Оставьте пустым, чтобы сохранить ранее настроенный секрет"
+        )
+        self.read = QCheckBox("Чтение календарей, событий и занятости")
+        self.read.setChecked(bool(permissions.get("read")))
+        self.write = QCheckBox("Создание и изменение событий")
+        self.write.setChecked(bool(permissions.get("write")))
+        self.timezone = QLineEdit(str(config.get("timezone") or "Europe/Moscow"))
+        self.timezone.setPlaceholderText("IANA timezone, например Europe/Moscow")
+        self.calendars = QLineEdit(
+            ", ".join(str(value) for value in config.get("calendar_ids") or ["primary"])
+        )
+        self.sync_interval = QSpinBox()
+        self.sync_interval.setRange(1, 1440)
+        self.sync_interval.setValue(int(config.get("sync_interval_minutes") or 15))
+        self.cache_freshness = QSpinBox()
+        self.cache_freshness.setRange(1, 1440)
+        self.cache_freshness.setValue(int(config.get("cache_freshness_minutes") or 15))
+        self.default_duration = QSpinBox()
+        self.default_duration.setRange(0, 1440)
+        self.default_duration.setSpecialValueText("Не задана — всегда уточнять")
+        self.default_duration.setValue(
+            int(config.get("default_event_duration_minutes") or 0)
+        )
+        self.workday_start = QLineEdit(str(config.get("workday_start") or ""))
+        self.workday_start.setPlaceholderText("Например 09:00")
+        self.workday_end = QLineEdit(str(config.get("workday_end") or ""))
+        self.workday_end.setPlaceholderText("Например 18:00")
+        form.addRow("OAuth Client ID", self.client_id)
+        form.addRow("OAuth Client Secret", self.client_secret)
+        form.addRow("Разрешение", self.read)
+        form.addRow("Разрешение", self.write)
+        form.addRow("Часовой пояс", self.timezone)
+        form.addRow("Календари для синхронизации", self.calendars)
+        form.addRow("Интервал синхронизации, мин", self.sync_interval)
+        form.addRow("Свежесть кэша, мин", self.cache_freshness)
+        form.addRow("Длительность события по умолчанию", self.default_duration)
+        form.addRow("Начало рабочего дня", self.workday_start)
+        form.addRow("Конец рабочего дня", self.workday_end)
+        layout.addLayout(form)
+        security = QLabel(
+            "Access token, refresh token и Client Secret сохраняются в Windows Credential Manager. "
+            "В SQLite и журналы они не записываются."
+        )
+        security.setProperty("role", "muted")
+        security.setWordWrap(True)
+        layout.addWidget(security)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def payload(self) -> dict[str, Any]:
+        if not self.client_id.text().strip():
+            raise ValueError("Укажите OAuth Client ID.")
+        if not self.read.isChecked() and not self.write.isChecked():
+            raise ValueError("Выберите хотя бы одно разрешение.")
+        payload: dict[str, Any] = {
+            "client_id": self.client_id.text().strip(),
+            "read": self.read.isChecked(),
+            "write": self.write.isChecked(),
+            "timezone": self.timezone.text().strip(),
+            "calendar_ids": [
+                value.strip() for value in self.calendars.text().split(",") if value.strip()
+            ]
+            or ["primary"],
+            "sync_interval_minutes": self.sync_interval.value(),
+            "cache_freshness_minutes": self.cache_freshness.value(),
+            "default_event_duration_minutes": self.default_duration.value() or None,
+            "workday_start": self.workday_start.text().strip() or None,
+            "workday_end": self.workday_end.text().strip() or None,
+        }
+        if self.client_secret.text():
+            payload["client_secret"] = self.client_secret.text()
+        return payload
+
+
+class MCPServerDialog(QDialog):
+    def __init__(self, parent: QWidget, row: dict[str, Any] | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("MCP-сервер")
+        self.resize(660, 570)
+        layout = QVBoxLayout(self)
+        form = QFormLayout()
+        self.name = QLineEdit(str((row or {}).get("name", "")))
+        self.transport = QComboBox()
+        self.transport.addItem("Streamable HTTP", "streamable_http")
+        self.transport.addItem("stdio — локальный процесс", "stdio")
+        self.transport.setCurrentIndex(
+            max(0, self.transport.findData((row or {}).get("transport", "streamable_http")))
+        )
+        self.url = QLineEdit(str((row or {}).get("url") or ""))
+        self.url.setPlaceholderText("https://example.test/mcp")
+        self.command = QLineEdit(str((row or {}).get("command") or ""))
+        self.args = QLineEdit(
+            json.dumps((row or {}).get("args") or [], ensure_ascii=False)
+        )
+        self.cwd = QLineEdit(str((row or {}).get("cwd") or ""))
+        self.env = QPlainTextEdit(
+            json.dumps((row or {}).get("env") or {}, ensure_ascii=False, indent=2)
+        )
+        self.env.setMaximumHeight(120)
+        self.bearer = QLineEdit()
+        self.bearer.setEchoMode(QLineEdit.EchoMode.Password)
+        self.bearer.setPlaceholderText("Необязательно; хранится в Credential Manager")
+        form.addRow("Название", self.name)
+        form.addRow("Транспорт", self.transport)
+        form.addRow("URL", self.url)
+        form.addRow("Команда", self.command)
+        form.addRow("Аргументы JSON", self.args)
+        form.addRow("Рабочий каталог", self.cwd)
+        form.addRow("Переменные окружения JSON", self.env)
+        form.addRow("Bearer token", self.bearer)
+        layout.addLayout(form)
+        warning = QLabel(
+            "Локальная команда не запускается при сохранении или импорте. Для stdio потребуется "
+            "отдельное подтверждение. Управление процессом ограничивает жизненный цикл и окружение, "
+            "но не является полной Windows sandbox-изоляцией."
+        )
+        warning.setProperty("role", "muted")
+        warning.setWordWrap(True)
+        layout.addWidget(warning)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def payload(self) -> dict[str, Any]:
+        try:
+            args = json.loads(self.args.text() or "[]")
+            env = json.loads(self.env.toPlainText() or "{}")
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"Некорректный JSON: {exc}") from exc
+        if not isinstance(args, list) or not isinstance(env, dict):
+            raise ValueError("Аргументы должны быть массивом, окружение — объектом JSON.")
+        payload: dict[str, Any] = {
+            "name": self.name.text().strip(),
+            "transport": self.transport.currentData(),
+            "url": self.url.text().strip() or None,
+            "command": self.command.text().strip() or None,
+            "args": args,
+            "cwd": self.cwd.text().strip() or None,
+            "env": env,
+        }
+        if self.bearer.text():
+            payload["auth_type"] = "bearer"
+            payload["bearer_token"] = self.bearer.text()
+        return payload
+
+
+class IntegrationsPage(BasePage):
+    def __init__(self, client: ApiClient, theme: ThemeManager) -> None:
+        super().__init__(
+            client,
+            theme,
+            "Интеграции",
+            "Google Calendar, сторонние MCP-серверы, полномочия и фактическая диагностика.",
+        )
+        self.actions.addWidget(self.button("Обновить", "refresh", self.refresh))
+        self.tabs = QTabWidget()
+        self.layout.addWidget(self.tabs, 1)
+        self.integrations: list[dict[str, Any]] = []
+        self.tools: list[dict[str, Any]] = []
+        self.agents: list[dict[str, Any]] = []
+        self.servers: list[dict[str, Any]] = []
+        self.oauth_session_id: str | None = None
+        self.oauth_timer = QTimer(self)
+        self.oauth_timer.setInterval(1500)
+        self.oauth_timer.timeout.connect(self.poll_oauth)
+        self._build_overview()
+        self._build_connected()
+        self._build_catalog()
+        self._build_mcp()
+        self._build_authorization()
+        self._build_permissions()
+        self._build_history()
+        self._build_diagnostics()
+
+    @staticmethod
+    def _table(headers: list[str]) -> QTableWidget:
+        table = QTableWidget(0, len(headers))
+        table.setHorizontalHeaderLabels(headers)
+        table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        table.verticalHeader().setVisible(False)
+        table.setAlternatingRowColors(True)
+        table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        return table
+
+    @staticmethod
+    def _tab() -> tuple[QWidget, QVBoxLayout]:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(12)
+        return page, layout
+
+    def _build_overview(self) -> None:
+        page, layout = self._tab()
+        metrics = QHBoxLayout()
+        self.integration_metrics: dict[str, MetricCard] = {}
+        for key, title in (
+            ("connected", "Подключено"),
+            ("tools", "Инструменты"),
+            ("mcp", "MCP-серверы"),
+            ("errors", "Ошибки"),
+        ):
+            card = MetricCard(title, "integrations")
+            self.integration_metrics[key] = card
+            metrics.addWidget(card)
+        self.overview_table = self._table(
+            ["Интеграция", "Тип", "Состояние", "Инструменты", "Последнее подключение"]
+        )
+        layout.addLayout(metrics)
+        layout.addWidget(self.overview_table, 1)
+        self.tabs.addTab(page, "Обзор")
+
+    def _build_connected(self) -> None:
+        page, layout = self._tab()
+        self.connected_table = self._table(
+            ["Сервис", "Состояние", "Авторизация", "Разрешения", "Последняя ошибка"]
+        )
+        controls = QHBoxLayout()
+        controls.addWidget(self.button("Настроить", "settings", self.configure_google))
+        controls.addWidget(self.button("Включить / отключить", "pause", self.toggle_google))
+        controls.addWidget(self.button("Проверить", "refresh", self.test_google))
+        controls.addStretch()
+        layout.addWidget(self.connected_table, 1)
+        layout.addLayout(controls)
+        self.tabs.addTab(page, "Подключённые сервисы")
+
+    def _build_catalog(self) -> None:
+        page, layout = self._tab()
+        card = Card()
+        title = QLabel("Google Calendar")
+        title.setObjectName("sectionTitle")
+        description = QLabel(
+            "Календари, события, поиск, перенос, занятость, свободные интервалы и инкрементальная синхронизация."
+        )
+        description.setWordWrap(True)
+        card.body.addWidget(title)
+        card.body.addWidget(description)
+        card.body.addWidget(
+            self.button("Настроить подключение", "plus", self.configure_google),
+            alignment=Qt.AlignmentFlag.AlignLeft,
+        )
+        layout.addWidget(card)
+        layout.addStretch()
+        self.tabs.addTab(page, "Каталог интеграций")
+
+    def _build_mcp(self) -> None:
+        page, layout = self._tab()
+        actions = QHBoxLayout()
+        actions.addWidget(self.button("Добавить", "plus", self.add_mcp))
+        actions.addWidget(self.button("Импорт JSON", "download", self.import_mcp))
+        actions.addWidget(self.button("Экспорт", "attachment", self.export_mcp))
+        actions.addWidget(self.button("Одобрить команду", "shield", self.approve_mcp))
+        actions.addWidget(self.button("Проверить", "refresh", self.test_mcp))
+        actions.addWidget(self.button("Вкл. / выкл.", "pause", self.toggle_mcp))
+        actions.addWidget(self.button("Перезапустить", "refresh", self.restart_mcp))
+        actions.addWidget(self.button("Удалить", "delete", self.delete_mcp, kind="ghost"))
+        actions.addStretch()
+        self.mcp_table = self._table(
+            ["Сервер", "Транспорт", "Состояние", "Инструменты", "Команда одобрена", "Ошибка"]
+        )
+        layout.addLayout(actions)
+        layout.addWidget(self.mcp_table, 1)
+        self.tabs.addTab(page, "MCP-серверы")
+
+    def _build_authorization(self) -> None:
+        page, layout = self._tab()
+        card = Card()
+        self.oauth_status = QLabel("OAuth не настроен")
+        self.oauth_status.setWordWrap(True)
+        controls = QHBoxLayout()
+        controls.addWidget(self.button("Настроить Client ID", "settings", self.configure_google))
+        controls.addWidget(self.button("Открыть авторизацию", "plus", self.authorize_google))
+        controls.addWidget(self.button("Отозвать", "delete", self.revoke_google, kind="ghost"))
+        controls.addStretch()
+        card.body.addWidget(self.oauth_status)
+        card.body.addLayout(controls)
+        layout.addWidget(card)
+        instruction = QTextBrowser()
+        instruction.setHtml(
+            "<h3>Первичная настройка Google</h3>"
+            "<ol><li>Создайте проект в Google Cloud Console и включите Google Calendar API.</li>"
+            "<li>Настройте OAuth consent screen и добавьте свой аккаунт в Test users, если приложение в режиме Testing.</li>"
+            "<li>Создайте OAuth Client ID с типом <b>Desktop app</b>.</li>"
+            "<li>Скопируйте Client ID (и выданный secret) в Second Mind, затем откройте авторизацию.</li></ol>"
+            "<p>Используется системный браузер, loopback callback, PKCE и проверка state. "
+            "В режиме Testing refresh token для внешнего приложения может истечь через 7 дней.</p>"
+        )
+        layout.addWidget(instruction, 1)
+        self.tabs.addTab(page, "Авторизация")
+
+    def _build_permissions(self) -> None:
+        page, layout = self._tab()
+        controls = QHBoxLayout()
+        self.permission_agent = QComboBox()
+        controls.addWidget(QLabel("Агент"))
+        controls.addWidget(self.permission_agent)
+        controls.addWidget(self.button("Назначить / снять", "shield", self.assign_tool))
+        controls.addWidget(self.button("Включить / отключить tool", "pause", self.toggle_tool))
+        controls.addStretch()
+        self.permission_table = self._table(
+            ["Инструмент", "Источник", "Операция", "Доступность", "Назначенные агенты"]
+        )
+        layout.addLayout(controls)
+        layout.addWidget(self.permission_table, 1)
+        self.tabs.addTab(page, "Разрешения")
+
+    def _build_history(self) -> None:
+        page, layout = self._tab()
+        self.history_table = self._table(
+            ["Время", "Интеграция", "Операция", "Статус", "Длительность", "Ошибка"]
+        )
+        layout.addWidget(self.history_table, 1)
+        self.tabs.addTab(page, "История операций")
+
+    def _build_diagnostics(self) -> None:
+        page, layout = self._tab()
+        self.diagnostics = QPlainTextEdit()
+        self.diagnostics.setReadOnly(True)
+        layout.addWidget(self.diagnostics, 1)
+        self.tabs.addTab(page, "Диагностика")
+
+    @staticmethod
+    def _selected(table: QTableWidget) -> dict[str, Any] | None:
+        row = table.currentRow()
+        item = table.item(row, 0) if row >= 0 else None
+        return item.data(Qt.ItemDataRole.UserRole) if item else None
+
+    def refresh(self) -> None:
+        def operation() -> dict[str, Any]:
+            return {
+                "integrations": self.client.request("GET", "/integrations"),
+                "tools": self.client.request("GET", "/integrations/tools"),
+                "agents": self.client.request("GET", "/agents"),
+                "history": self.client.request("GET", "/integrations/history", params={"limit": 300}),
+                "servers": self.client.request("GET", "/mcp/servers"),
+                "sync": self.client.request("GET", "/calendar/sync"),
+            }
+
+        self.work(operation, self.render)
+
+    def render(self, value: dict[str, Any]) -> None:
+        self.integrations = value["integrations"]
+        self.tools = value["tools"]
+        self.agents = value["agents"]
+        self.servers = value["servers"]
+        connected = sum(item.get("state") == "connected" for item in self.integrations)
+        errors = sum(item.get("state") in {"error", "unavailable"} for item in self.integrations)
+        for key, rendered in (
+            ("connected", connected),
+            ("tools", sum(item.get("available") for item in self.tools)),
+            ("mcp", len(self.servers)),
+            ("errors", errors),
+        ):
+            self.integration_metrics[key].set_value(str(rendered))
+        self.overview_table.setRowCount(len(self.integrations))
+        self.connected_table.setRowCount(len(self.integrations))
+        for index, integration in enumerate(self.integrations):
+            overview_values = (
+                integration.get("name"),
+                integration.get("integration_type"),
+                integration.get("state"),
+                f"{integration.get('available_tools', 0)} / {integration.get('tool_count', 0)}",
+                local_datetime(integration.get("last_connected_at")),
+            )
+            for column, rendered in enumerate(overview_values):
+                item = QTableWidgetItem(str(rendered or "—"))
+                item.setData(Qt.ItemDataRole.UserRole, integration)
+                self.overview_table.setItem(index, column, item)
+            oauth = integration.get("oauth") or {}
+            connected_values = (
+                integration.get("name"),
+                integration.get("state"),
+                oauth.get("status") or integration.get("auth_method"),
+                ", ".join(key for key, enabled in integration.get("permissions", {}).items() if enabled) or "—",
+                integration.get("last_error") or "—",
+            )
+            for column, rendered in enumerate(connected_values):
+                item = QTableWidgetItem(str(rendered or "—"))
+                item.setData(Qt.ItemDataRole.UserRole, integration)
+                self.connected_table.setItem(index, column, item)
+        google = next(
+            (item for item in self.integrations if item.get("id") == "google-calendar"),
+            {},
+        )
+        oauth = google.get("oauth") or {}
+        self.oauth_status.setText(
+            f"Состояние: {oauth.get('status', 'не настроено')}; "
+            f"Client ID: {oauth.get('client_id') or 'не задан'}; "
+            f"refresh token: {'сохранён' if oauth.get('authorized') else 'нет'}; "
+            f"scopes: {', '.join(oauth.get('scopes') or []) or '—'}"
+        )
+        self.mcp_table.setRowCount(len(self.servers))
+        for index, server in enumerate(self.servers):
+            values = (
+                server.get("name"),
+                server.get("transport"),
+                server.get("state"),
+                f"{server.get('enabled_tool_count', 0)} / {server.get('tool_count', 0)}",
+                "Да" if server.get("executable_approved") else "Нет",
+                server.get("last_error") or "—",
+            )
+            for column, rendered in enumerate(values):
+                item = QTableWidgetItem(str(rendered or "—"))
+                item.setData(Qt.ItemDataRole.UserRole, server)
+                self.mcp_table.setItem(index, column, item)
+        self.permission_agent.clear()
+        for agent in self.agents:
+            self.permission_agent.addItem(str(agent.get("name")), agent.get("id"))
+        self.permission_table.setRowCount(len(self.tools))
+        for index, tool in enumerate(self.tools):
+            values = (
+                tool.get("display_name") or tool.get("id"),
+                tool.get("integration_name"),
+                tool.get("operation_type"),
+                "Доступен" if tool.get("available") else "Недоступен",
+                ", ".join(tool.get("assigned_agents") or []) or "—",
+            )
+            for column, rendered in enumerate(values):
+                item = QTableWidgetItem(str(rendered or "—"))
+                item.setData(Qt.ItemDataRole.UserRole, tool)
+                self.permission_table.setItem(index, column, item)
+        history = value["history"]
+        self.history_table.setRowCount(len(history))
+        for index, operation in enumerate(history):
+            values = (
+                local_datetime(operation.get("started_at")),
+                operation.get("integration_name"),
+                operation.get("action"),
+                operation.get("status"),
+                f"{operation.get('duration_ms') or 0} мс",
+                operation.get("error") or "—",
+            )
+            for column, rendered in enumerate(values):
+                self.history_table.setItem(index, column, QTableWidgetItem(str(rendered)))
+        self.diagnostics.setPlainText(
+            json.dumps(
+                {
+                    "integrations": self.integrations,
+                    "mcp_servers": self.servers,
+                    "calendar_sync": value["sync"],
+                },
+                ensure_ascii=False,
+                indent=2,
+                default=str,
+            )
+        )
+
+    def _google(self) -> dict[str, Any] | None:
+        return next(
+            (item for item in self.integrations if item.get("id") == "google-calendar"),
+            None,
+        )
+
+    def configure_google(self) -> None:
+        integration = self._google()
+        if not integration:
+            return
+        dialog = GoogleIntegrationDialog(self, integration)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        try:
+            payload = dialog.payload()
+        except ValueError as exc:
+            self.show_error(str(exc))
+            return
+        self.work(
+            lambda: self.client.request("PUT", "/integrations/google-calendar", json=payload),
+            lambda _value: self.refresh(),
+        )
+
+    def authorize_google(self) -> None:
+        def opened(result: dict[str, Any]) -> None:
+            self.oauth_session_id = str(result["session_id"])
+            QDesktopServices.openUrl(QUrl(str(result["authorization_url"])))
+            self.oauth_status.setText("Ожидание ответа системного браузера…")
+            self.oauth_timer.start()
+
+        self.work(
+            lambda: self.client.request("POST", "/integrations/google-calendar/oauth/start"),
+            opened,
+        )
+
+    def poll_oauth(self) -> None:
+        if not self.oauth_session_id:
+            self.oauth_timer.stop()
+            return
+        session_id = self.oauth_session_id
+
+        def received(value: dict[str, Any]) -> None:
+            status = value.get("status")
+            self.oauth_status.setText(f"OAuth: {status}")
+            if status in {"authorized", "error", "expired", "cancelled"}:
+                self.oauth_timer.stop()
+                self.oauth_session_id = None
+                self.refresh()
+
+        self.work(
+            lambda: self.client.request("GET", f"/integrations/oauth/sessions/{session_id}"),
+            received,
+            lambda _message: None,
+        )
+
+    def toggle_google(self) -> None:
+        integration = self._google()
+        if not integration:
+            return
+        self.work(
+            lambda: self.client.request(
+                "PATCH",
+                "/integrations/google-calendar/enabled",
+                json={"enabled": not integration.get("enabled")},
+            ),
+            lambda _value: self.refresh(),
+        )
+
+    def test_google(self) -> None:
+        self.work(
+            lambda: self.client.request("POST", "/integrations/google-calendar/test"),
+            lambda result: (
+                QMessageBox.information(
+                    self,
+                    "Google Calendar",
+                    f"Соединение подтверждено за {result.get('duration_ms', 0)} мс.",
+                ),
+                self.refresh(),
+            ),
+        )
+
+    def revoke_google(self) -> None:
+        if QMessageBox.question(
+            self, "Отозвать доступ", "Отозвать токены Google Calendar и отключить интеграцию?"
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        self.work(
+            lambda: self.client.request("POST", "/integrations/google-calendar/oauth/revoke"),
+            lambda _value: self.refresh(),
+        )
+
+    def add_mcp(self) -> None:
+        dialog = MCPServerDialog(self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        try:
+            payload = dialog.payload()
+        except ValueError as exc:
+            self.show_error(str(exc))
+            return
+        self.work(
+            lambda: self.client.request("POST", "/mcp/servers", json=payload),
+            lambda _value: self.refresh(),
+        )
+
+    def import_mcp(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "Импорт MCP JSON", "", "JSON (*.json)")
+        if not path:
+            return
+        try:
+            payload = json.loads(Path(path).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            self.show_error(str(exc))
+            return
+        self.work(
+            lambda: self.client.request("POST", "/mcp/import", json=payload),
+            lambda result: (
+                QMessageBox.information(
+                    self,
+                    "Импорт MCP",
+                    f"Импортировано: {len(result.get('servers') or [])}. Команды не запускались.",
+                ),
+                self.refresh(),
+            ),
+        )
+
+    def export_mcp(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Экспорт MCP JSON", "mcp-config.json", "JSON (*.json)"
+        )
+        if not path:
+            return
+
+        def saved(result: dict[str, Any]) -> None:
+            Path(path).write_text(
+                json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+            QMessageBox.information(self, "Экспорт MCP", "Конфигурация экспортирована без секретов.")
+
+        self.work(lambda: self.client.request("GET", "/mcp/export"), saved)
+
+    def _mcp_selected(self) -> dict[str, Any] | None:
+        return self._selected(self.mcp_table)
+
+    def approve_mcp(self) -> None:
+        server = self._mcp_selected()
+        if not server:
+            return
+        if server.get("transport") != "stdio":
+            QMessageBox.information(self, "MCP", "Подтверждение требуется только для stdio.")
+            return
+        command = " ".join([str(server.get("command")), *(server.get("args") or [])])
+        if QMessageBox.warning(
+            self,
+            "Запуск локального MCP-процесса",
+            f"Разрешить Second Mind запускать локальную команду?\n\n{command}\n\n"
+            "Это управление процессом, а не полноценная sandbox-изоляция Windows.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        self.work(
+            lambda: self.client.request(
+                "POST", f"/mcp/servers/{server['id']}/approve", json={"approved": True}
+            ),
+            lambda _value: self.refresh(),
+        )
+
+    def test_mcp(self) -> None:
+        server = self._mcp_selected()
+        if not server:
+            return
+        self.work(
+            lambda: self.client.request("POST", f"/mcp/servers/{server['id']}/test", timeout=180),
+            lambda result: (
+                QMessageBox.information(
+                    self,
+                    "MCP",
+                    f"Протокол: {result.get('protocol_version')}\nИнструментов: {result.get('tools', 0)}",
+                ),
+                self.refresh(),
+            ),
+        )
+
+    def toggle_mcp(self) -> None:
+        server = self._mcp_selected()
+        if not server:
+            return
+        self.work(
+            lambda: self.client.request(
+                "PATCH",
+                f"/mcp/servers/{server['id']}/enabled",
+                json={"enabled": not server.get("enabled")},
+                timeout=180,
+            ),
+            lambda _value: self.refresh(),
+        )
+
+    def restart_mcp(self) -> None:
+        server = self._mcp_selected()
+        if not server:
+            return
+        self.work(
+            lambda: self.client.request("POST", f"/mcp/servers/{server['id']}/restart", timeout=180),
+            lambda _value: self.refresh(),
+        )
+
+    def delete_mcp(self) -> None:
+        server = self._mcp_selected()
+        if not server:
+            return
+        if QMessageBox.question(
+            self, "Удалить MCP-сервер", f"Удалить конфигурацию «{server['name']}»?"
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        self.work(
+            lambda: self.client.request("DELETE", f"/mcp/servers/{server['id']}"),
+            lambda _value: self.refresh(),
+        )
+
+    def toggle_tool(self) -> None:
+        tool = self._selected(self.permission_table)
+        if not tool:
+            return
+        self.work(
+            lambda: self.client.request(
+                "PATCH",
+                f"/integrations/tools/{tool['id']}/enabled",
+                json={"enabled": not tool.get("enabled")},
+            ),
+            lambda _value: self.refresh(),
+        )
+
+    def assign_tool(self) -> None:
+        tool = self._selected(self.permission_table)
+        agent_id = self.permission_agent.currentData()
+        if not tool or not agent_id:
+            return
+        assigned = agent_id not in (tool.get("assigned_agents") or [])
+        self.work(
+            lambda: self.client.request(
+                "PUT",
+                f"/integrations/tools/{tool['id']}/agents/{agent_id}",
+                json={"assigned": assigned},
+            ),
+            lambda _value: self.refresh(),
         )
 
 
@@ -4939,7 +6126,7 @@ NAVIGATION = (
         "СИСТЕМА",
         (
             ("telegram", "Telegram", "telegram", False),
-            ("integrations", "Интеграции", "integrations", True),
+            ("integrations", "Интеграции", "integrations", False),
             ("storage", "Хранилище", "storage", False),
             ("logs", "Журнал событий", "logs", False),
             ("updates", "Обновления", "updates", False),
@@ -5095,7 +6282,7 @@ class MainWindow(QMainWindow):
             "tasks": TasksPage(client, theme),
             "memory": MemoryPage(client, theme),
             "projects": ProjectsPage(client, theme),
-            "calendar": RemindersPage(client, theme),
+            "calendar": CalendarPage(client, theme),
             "documents": DocumentsPage(client, theme),
             "models": ReadOnlyPage(
                 client,
@@ -5141,13 +6328,7 @@ class MainWindow(QMainWindow):
             ),
             "tools": ToolsPage(client, theme),
             "telegram": TelegramPage(client, theme),
-            "integrations": ComingSoonPage(
-                client,
-                theme,
-                "Интеграции",
-                "Внешние интеграции требуют отдельной модели согласий и подключений.",
-                "v0.4",
-            ),
+            "integrations": IntegrationsPage(client, theme),
             "storage": StoragePage(client, theme),
             "logs": ReadOnlyPage(
                 client,

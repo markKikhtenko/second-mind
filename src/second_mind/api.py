@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any
 
+import httpx
 from fastapi import APIRouter, FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import JSONResponse
 
@@ -112,8 +113,11 @@ def create_app(container: Container | None = None) -> FastAPI:
 
     @router.get("/health")
     async def health() -> dict[str, Any]:
-        llm, inbox, telegram = await asyncio.gather(
-            target.llm.health(), target.inbox.counts(), target.telegram.status_snapshot()
+        llm, inbox, telegram, integrations_status = await asyncio.gather(
+            target.llm.health(),
+            target.inbox.counts(),
+            target.telegram.status_snapshot(),
+            target.integrations.list_integrations(),
         )
         llm["warmup"] = target.llm_warmup_status
         task_count = await target.db.fetch_one(
@@ -145,6 +149,19 @@ def create_app(container: Container | None = None) -> FastAPI:
             "llm": llm,
             "telegram": telegram,
             "mcp": {"available": True, "tools": len(target.tools.specs)},
+            "integrations": {
+                "total": len(integrations_status),
+                "connected": sum(
+                    item.get("state") == "connected" for item in integrations_status
+                ),
+                "errors": sum(
+                    item.get("state") in {"error", "unavailable"}
+                    for item in integrations_status
+                ),
+                "external_tools": sum(
+                    int(item.get("available_tools") or 0) for item in integrations_status
+                ),
+            },
             "speech": target.speech.status(),
             "queue": inbox,
             "orchestrator": orchestrator,
@@ -876,8 +893,10 @@ def create_app(container: Container | None = None) -> FastAPI:
                 "name": spec.name,
                 "description": spec.description,
                 "permission": spec.permission,
+                "source": spec.source,
+                "source_id": spec.source_id,
                 "status": "available",
-                "input_schema": spec.schema.model_json_schema(),
+                "input_schema": spec.input_schema or spec.schema.model_json_schema(),
                 "output_schema": {"type": "object"},
                 "available_agents": [
                     agent["id"] for agent in agents if spec.name in agent["tools"]
@@ -939,6 +958,268 @@ def create_app(container: Container | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="Pending approval not found")
         await target.agent_engine.resolve_approval(approval_id, "denied")
         return {"ok": True}
+
+    @router.get("/integrations")
+    async def integrations() -> list[dict[str, Any]]:
+        return await target.integrations.list_integrations()
+
+    @router.get("/integrations/tools")
+    async def integration_tools() -> list[dict[str, Any]]:
+        return await target.integrations.tools()
+
+    @router.patch("/integrations/tools/{tool_id}/enabled")
+    async def set_integration_tool_enabled(
+        tool_id: str, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        try:
+            return await target.integrations.set_tool_enabled(
+                tool_id, bool(payload.get("enabled"))
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @router.put("/integrations/tools/{tool_id}/agents/{agent_id}")
+    async def assign_integration_tool(
+        tool_id: str, agent_id: str, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        try:
+            return await target.integrations.assign_tool(
+                tool_id, agent_id, bool(payload.get("assigned"))
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @router.get("/integrations/history")
+    async def integration_history(
+        limit: int = Query(200, ge=1, le=2000),
+    ) -> list[dict[str, Any]]:
+        return await target.integrations.operation_history(limit)
+
+    @router.put("/integrations/google-calendar")
+    async def configure_google_calendar(payload: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return await target.integrations.configure_google(payload)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/integrations/google-calendar/oauth/start")
+    async def start_google_oauth() -> dict[str, Any]:
+        try:
+            return await target.integrations.begin_google_oauth()
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.get("/integrations/oauth/sessions/{session_id}")
+    async def oauth_session(session_id: str) -> dict[str, Any]:
+        try:
+            return await target.integrations.oauth_session_status(session_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @router.post("/integrations/google-calendar/oauth/revoke")
+    async def revoke_google_oauth() -> dict[str, Any]:
+        return await target.integrations.revoke_google()
+
+    @router.patch("/integrations/google-calendar/enabled")
+    async def enable_google_calendar(payload: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return await target.integrations.set_google_enabled(
+                bool(payload.get("enabled"))
+            )
+        except PermissionError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.post("/integrations/google-calendar/test")
+    async def test_google_calendar() -> dict[str, Any]:
+        try:
+            return await target.integrations.test_google()
+        except (PermissionError, RuntimeError, httpx.HTTPError) as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    @router.get("/calendar/calendars")
+    async def calendar_list() -> dict[str, Any]:
+        result = await target.integrations.execute_google_tool("list_calendars", {})
+        if not result.get("ok"):
+            raise HTTPException(status_code=503, detail=result.get("error"))
+        return result
+
+    @router.get("/calendar/events")
+    async def calendar_events(
+        calendar_id: str = "primary",
+        time_min: str | None = None,
+        time_max: str | None = None,
+        range_expression: str | None = None,
+        q: str | None = None,
+        limit: int = Query(250, ge=1, le=2500),
+    ) -> dict[str, Any]:
+        arguments: dict[str, Any] = {
+            "calendar_id": calendar_id,
+            "time_min": time_min,
+            "time_max": time_max,
+            "range_expression": range_expression,
+            "limit": limit,
+        }
+        arguments = {key: value for key, value in arguments.items() if value is not None}
+        operation = "search_calendar_events" if q else "list_calendar_events"
+        if q:
+            arguments["query"] = q
+        result = await target.integrations.execute_google_tool(operation, arguments)
+        if not result.get("ok"):
+            raise HTTPException(status_code=503, detail=result.get("error"))
+        return result
+
+    @router.get("/calendar/events/{event_id}")
+    async def calendar_event(event_id: str, calendar_id: str = "primary") -> dict[str, Any]:
+        result = await target.integrations.execute_google_tool(
+            "get_calendar_event", {"calendar_id": calendar_id, "event_id": event_id}
+        )
+        if not result.get("ok"):
+            raise HTTPException(status_code=404, detail=result.get("error"))
+        return result
+
+    @router.post("/calendar/events")
+    async def create_calendar_event(payload: dict[str, Any]) -> dict[str, Any]:
+        result = await target.integrations.execute_google_tool(
+            "create_calendar_event", payload
+        )
+        if not result.get("ok"):
+            raise HTTPException(status_code=409, detail=result.get("error"))
+        return result
+
+    @router.patch("/calendar/events/{event_id}")
+    async def update_calendar_event(
+        event_id: str, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        result = await target.integrations.execute_google_tool(
+            "update_calendar_event", {**payload, "event_id": event_id}
+        )
+        if not result.get("ok"):
+            raise HTTPException(status_code=409, detail=result.get("error"))
+        return result
+
+    @router.delete("/calendar/events/{event_id}")
+    async def delete_calendar_event(
+        event_id: str,
+        calendar_id: str = "primary",
+        etag: str | None = None,
+        send_updates: str = "none",
+    ) -> dict[str, Any]:
+        result = await target.integrations.execute_google_tool(
+            "delete_calendar_event",
+            {
+                "calendar_id": calendar_id,
+                "event_id": event_id,
+                "etag": etag,
+                "send_updates": send_updates,
+            },
+        )
+        if not result.get("ok"):
+            raise HTTPException(status_code=409, detail=result.get("error"))
+        return result
+
+    @router.post("/calendar/free-busy")
+    async def calendar_free_busy(payload: dict[str, Any]) -> dict[str, Any]:
+        result = await target.integrations.execute_google_tool("get_free_busy", payload)
+        if not result.get("ok"):
+            raise HTTPException(status_code=503, detail=result.get("error"))
+        return result
+
+    @router.post("/calendar/available-slots")
+    async def calendar_available_slots(payload: dict[str, Any]) -> dict[str, Any]:
+        result = await target.integrations.execute_google_tool(
+            "find_available_slots", payload
+        )
+        if not result.get("ok"):
+            raise HTTPException(status_code=503, detail=result.get("error"))
+        return result
+
+    @router.post("/calendar/sync")
+    async def sync_calendar(payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        try:
+            values = (payload or {}).get("calendar_ids")
+            return {"results": await target.integrations.sync_google(values)}
+        except PermissionError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.get("/calendar/sync")
+    async def calendar_sync_status() -> list[dict[str, Any]]:
+        return await target.integrations.google.sync_status()
+
+    @router.get("/mcp/servers")
+    async def mcp_servers() -> list[dict[str, Any]]:
+        return await target.integrations.mcp.list_servers()
+
+    @router.post("/mcp/servers")
+    async def add_mcp_server(payload: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return await target.integrations.mcp.add_server(payload)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.patch("/mcp/servers/{server_id}")
+    async def update_mcp_server(server_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return await target.integrations.mcp.update_server(server_id, payload)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.delete("/mcp/servers/{server_id}", status_code=204)
+    async def delete_mcp_server(server_id: str) -> None:
+        if not await target.integrations.mcp.remove_server(server_id):
+            raise HTTPException(status_code=404, detail="MCP server not found")
+
+    @router.post("/mcp/servers/{server_id}/approve")
+    async def approve_mcp_server(server_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return await target.integrations.mcp.approve_executable(
+                server_id, bool(payload.get("approved"))
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @router.patch("/mcp/servers/{server_id}/enabled")
+    async def enable_mcp_server(server_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return await target.integrations.mcp.set_enabled(
+                server_id, bool(payload.get("enabled"))
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except PermissionError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.post("/mcp/servers/{server_id}/test")
+    async def test_mcp_server(server_id: str) -> dict[str, Any]:
+        try:
+            return await target.integrations.mcp.test_server(server_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except PermissionError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.post("/mcp/servers/{server_id}/restart")
+    async def restart_mcp_server(server_id: str) -> dict[str, Any]:
+        try:
+            return await target.integrations.mcp.restart(server_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @router.post("/mcp/import")
+    async def import_mcp_config(payload: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return {"servers": await target.integrations.mcp.import_config(payload)}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.get("/mcp/export")
+    async def export_mcp_config() -> dict[str, Any]:
+        return await target.integrations.mcp.export_config()
+
+    @router.get("/mcp/resources")
+    async def mcp_resources(integration_id: str | None = None) -> list[dict[str, Any]]:
+        return await target.integrations.mcp.resources(integration_id)
 
     @router.get("/mcp/config")
     async def mcp_config() -> dict[str, Any]:

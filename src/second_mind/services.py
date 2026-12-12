@@ -322,6 +322,11 @@ class ChatService:
                                     "tool_completed",
                                     "Инструмент выполнен",
                                     name=name,
+                                    source=(
+                                        self.tools.specs[name].source
+                                        if name in self.tools.specs
+                                        else "unknown"
+                                    ),
                                     duration_ms=int((time.perf_counter() - tool_started) * 1000),
                                     ok=bool(tool_result.get("ok")),
                                     executed=bool(tool_result.get("executed", True)),
@@ -608,6 +613,8 @@ class ChatService:
             "runtime_load_ms": 0,
             "inference_ms": 0,
             "tools_ms": 0,
+            "local_tools_ms": 0,
+            "external_tools_ms": 0,
         }
         calls: list[dict[str, Any]] = []
         for item in trace:
@@ -637,7 +644,12 @@ class ChatService:
                 ):
                     summary[key] += int(details.get(key) or 0)
             elif item.get("stage") == "tool_completed":
-                summary["tools_ms"] += int(details.get("duration_ms") or 0)
+                duration = int(details.get("duration_ms") or 0)
+                summary["tools_ms"] += duration
+                if details.get("source") in {"integration", "mcp"}:
+                    summary["external_tools_ms"] += duration
+                else:
+                    summary["local_tools_ms"] += duration
         summary["llm_calls"] = calls
         return summary
 
