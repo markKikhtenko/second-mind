@@ -5,6 +5,8 @@ from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 
+from .automation_catalog import READS, WRITES
+from .automation_rules import Automation
 from .container import Container
 from .tools import ToolContext
 
@@ -30,10 +32,169 @@ async def container() -> Container:
 
 async def execute(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     value = await container()
+    if isinstance(arguments.get("config"), Automation):
+        arguments["config"] = arguments["config"].model_dump(mode="json")
     return await value.tools.execute(
         name,
         arguments,
-        ToolContext(transport="mcp", agent_id="personal", allow_external=False),
+        ToolContext(
+            transport="mcp",
+            agent_id="automation" if name in READS + WRITES else "personal",
+            allow_external=False,
+        ),
+    )
+
+
+@mcp.tool()
+async def list_automations() -> dict[str, Any]:
+    """List automations."""
+    return await execute(
+        "list_automations",
+        locals(),
+    )
+
+
+@mcp.tool()
+async def search_automations(query: str) -> dict[str, Any]:
+    """Search automations."""
+    return await execute(
+        "search_automations",
+        locals(),
+    )
+
+
+@mcp.tool()
+async def get_automation(id: str) -> dict[str, Any]:
+    """Get automation."""
+    return await execute(
+        "get_automation",
+        locals(),
+    )
+
+
+@mcp.tool()
+async def get_automation_history(id: str) -> dict[str, Any]:
+    """Get automation history."""
+    return await execute(
+        "get_automation_history",
+        locals(),
+    )
+
+
+@mcp.tool()
+async def get_upcoming_runs() -> dict[str, Any]:
+    """Get upcoming runs."""
+    return await execute(
+        "get_upcoming_runs",
+        locals(),
+    )
+
+
+@mcp.tool()
+async def get_notifications() -> dict[str, Any]:
+    """Get notifications."""
+    return await execute(
+        "get_notifications",
+        locals(),
+    )
+
+
+@mcp.tool()
+async def get_daily_briefing() -> dict[str, Any]:
+    """Get daily briefing."""
+    return await execute(
+        "get_daily_briefing",
+        locals(),
+    )
+
+
+@mcp.tool()
+async def get_weekly_review() -> dict[str, Any]:
+    """Get weekly review."""
+    return await execute(
+        "get_weekly_review",
+        locals(),
+    )
+
+
+@mcp.tool()
+async def check_source_status(id: str) -> dict[str, Any]:
+    """Check source status."""
+    return await execute(
+        "check_source_status",
+        locals(),
+    )
+
+
+@mcp.tool()
+async def create_automation(config: Automation) -> dict[str, Any]:
+    """Create automation. Requires owner confirmation."""
+    return await execute(
+        "create_automation",
+        locals(),
+    )
+
+
+@mcp.tool()
+async def update_automation(id: str, config: Automation) -> dict[str, Any]:
+    """Update automation. Requires owner confirmation."""
+    return await execute(
+        "update_automation",
+        locals(),
+    )
+
+
+@mcp.tool()
+async def pause_automation(id: str, until: str | None = None) -> dict[str, Any]:
+    """Pause automation. Requires owner confirmation."""
+    return await execute(
+        "pause_automation",
+        locals(),
+    )
+
+
+@mcp.tool()
+async def resume_automation(id: str) -> dict[str, Any]:
+    """Resume automation. Requires owner confirmation."""
+    return await execute(
+        "resume_automation",
+        locals(),
+    )
+
+
+@mcp.tool()
+async def run_automation(id: str) -> dict[str, Any]:
+    """Run automation. Requires owner confirmation."""
+    return await execute(
+        "run_automation",
+        locals(),
+    )
+
+
+@mcp.tool()
+async def cancel_automation_run(id: str) -> dict[str, Any]:
+    """Cancel automation run. Requires owner confirmation."""
+    return await execute(
+        "cancel_automation_run",
+        locals(),
+    )
+
+
+@mcp.tool()
+async def archive_automation(id: str) -> dict[str, Any]:
+    """Archive automation. Requires owner confirmation."""
+    return await execute(
+        "archive_automation",
+        locals(),
+    )
+
+
+@mcp.tool()
+async def mark_notification_read(id: str) -> dict[str, Any]:
+    """Mark notification read. Requires owner confirmation."""
+    return await execute(
+        "mark_notification_read",
+        locals(),
     )
 
 
@@ -96,7 +257,9 @@ async def save_memory(
 
 
 @mcp.tool()
-async def search_memory(query: str = "", kind: str | None = None, limit: int = 10) -> dict[str, Any]:
+async def search_memory(
+    query: str = "", kind: str | None = None, limit: int = 10
+) -> dict[str, Any]:
     """Search local long-term memory."""
     return await execute("search_memory", locals())
 
@@ -287,9 +450,7 @@ async def search_calendar_events(
 
 
 @mcp.tool()
-async def get_calendar_event(
-    event_id: str, calendar_id: str = "primary"
-) -> dict[str, Any]:
+async def get_calendar_event(event_id: str, calendar_id: str = "primary") -> dict[str, Any]:
     """Get one current event by an ID returned from search."""
     return await execute("integration__google_calendar__get_event", locals())
 

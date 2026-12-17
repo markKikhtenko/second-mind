@@ -43,6 +43,8 @@ try {
         llm_warmup_on_start = $false
         automatic_update_checks = $false
         automatic_backups = $false
+        setup_completed = $true
+        llm_base_url = "http://127.0.0.1:1"
     } | ConvertTo-Json
     [System.IO.File]::WriteAllText(
         (Join-Path $TestRoot "config.json"),
@@ -71,6 +73,23 @@ try {
         throw "Packaged Core did not become ready. $CoreError"
     }
 
+    $Automation = Invoke-RestMethod -Uri "$ApiBase/automations" -Method Post `
+        -ContentType "application/json" -TimeoutSec 15 `
+        -Body '{"config":{"name":"Storage check","source":"disk","timezone":"Europe/Moscow","schedule":"daily","mode":"silent"},"confirmed":true}'
+    if (-not $Automation.next_at) { throw "Packaged schedule has no next run." }
+    $Manual = Invoke-RestMethod -Uri "$ApiBase/automations/$($Automation.id)/control" -Method Post `
+        -ContentType "application/json" -Body '{"action":"run","confirmed":true}' -TimeoutSec 15
+    for ($Attempt = 0; $Attempt -lt 45; $Attempt++) {
+        $Center = Invoke-RestMethod -Uri "$ApiBase/automations" -TimeoutSec 15
+        if ($Center.metrics.completed -eq 1) { break }
+        Start-Sleep -Milliseconds 500
+    }
+    if ($Center.metrics.completed -ne 1 -or $Center.history[0].id -ne $Manual.run_id -or
+        $Center.items[0].next_at -ne $Automation.next_at -or $Center.metrics.calls -ne 0) {
+        throw "Packaged manual run failed or modified the schedule."
+    }
+    Write-Host "Packaged automation succeeded without inference or schedule changes."
+
     $Payload = @{
         name = "Packaged Second Mind MCP"
         transport = "stdio"
@@ -88,7 +107,7 @@ try {
     }
     $Tools = Invoke-RestMethod -Uri "$ApiBase/integrations/tools" -TimeoutSec 20
     $Discovered = @($Tools | Where-Object { $_.integration_id -eq $Server.integration_id })
-    if ($Discovered.Count -lt 4) {
+    if ($Discovered.Count -lt 4 -or $Discovered.remote_name -notcontains "list_automations") {
         throw "Packaged MCP discovery returned only $($Discovered.Count) tools."
     }
     Write-Host "Packaged Core discovered $($Discovered.Count) tools from packaged MCP server."

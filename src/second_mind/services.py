@@ -68,6 +68,7 @@ class ChatService:
         self.context_manager = ContextManager(memories, conversations)
         self.clock = lambda: datetime.now().astimezone()
         self._llm_lock = model_lock or asyncio.Lock()
+        self.automation_commands = None
         self._running: dict[str, asyncio.Task[Any]] = {}
         self._run_conversations: dict[str, str] = {}
         self._run_retrievals: dict[str, dict[str, Any]] = {}
@@ -128,7 +129,12 @@ class ChatService:
         await self.conversations.add_message(
             conversation_id, "user", text, transport, external_id=external_id
         )
-        command_result = await self._command(text, transport, conversation_id)
+        if self.automation_commands and not dry_run and (not images or text.lstrip().startswith("/")):
+            answer = await self.automation_commands.handle(text,transport,conversation_id,user_id)
+            if answer is not None:
+                await self.conversations.add_message(conversation_id,"assistant",answer,transport)
+                return ChatResponse(conversation_id=conversation_id,text=answer)
+        command_result = await self._command(text, transport, conversation_id) if not dry_run else None
         if command_result:
             return command_result
         await self.engine.initialize()
@@ -455,7 +461,7 @@ class ChatService:
             self._run_retrievals.pop(run_id, None)
 
     async def _complete(
-        self, messages: list[dict[str, Any]], schemas: list[dict[str, Any]], agent: dict[str, Any]
+        self, messages: list[dict[str, Any]], schemas: list[dict[str, Any]], agent: dict[str, Any], attempts: int = 2
     ) -> dict[str, Any]:
         method = self.llm.complete
         parameters = inspect.signature(method).parameters
@@ -472,7 +478,7 @@ class ChatService:
                 agent.get("reasoning_effort") or self.settings.llm_reasoning_effort
             )
         last_error: Exception | None = None
-        for attempt in range(2):
+        for attempt in range(attempts):
             try:
                 response = await method(messages, schemas, **kwargs)
                 if not isinstance(response, dict):
@@ -482,7 +488,7 @@ class ChatService:
                 return response
             except (LLMUnavailable, ValueError) as exc:
                 last_error = exc
-                if attempt == 0:
+                if attempt + 1 < attempts:
                     await asyncio.sleep(0.2)
         if last_error:
             raise last_error
@@ -967,6 +973,7 @@ class SchedulerService:
         self.logs = logs
         self.storage = storage
         self.telegram_sender: Any = None
+        self.automations = None
         self.scheduler = AsyncIOScheduler(timezone="UTC")
 
     def start(self) -> None:
@@ -987,6 +994,9 @@ class SchedulerService:
                 max_instances=1,
                 coalesce=True,
             )
+            if self.automations:
+                self.scheduler.add_job(self.automations.tick, "interval", seconds=10,
+                    id="automation-queue", max_instances=1, coalesce=True, misfire_grace_time=60)
             self.scheduler.start()
 
     async def stop(self) -> None:

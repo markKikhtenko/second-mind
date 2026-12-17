@@ -578,6 +578,8 @@ class SystemTools:
         spec = self.specs.get(name)
         if spec is None:
             return {"ok": False, "error": f"Unknown tool: {name}"}
+        if context.transport=="automation" and not (name=="create_task" or spec.source=="mcp" and spec.permission=="read"):
+            return {"ok":False,"error":"Недопустимая фоновая операция"}
         policy = "confirm" if spec.permission == "external" else "auto"
         timeout_seconds = 60
         if self.control is not None and context.agent_id:
@@ -593,6 +595,10 @@ class SystemTools:
             result = {"ok": False, "error": "Tool execution is prohibited by backend policy"}
             await self._record(name, arguments, context, policy, result, started)
             return result
+        if context.transport=="automation" and policy!="auto":
+            return {"ok":False,"error":"Действие требует подтверждения"}
+        if name in getattr(self,"automation_mutations",()) and not context.confirmed_action_id:
+            policy="confirm"
         if context.dry_run and spec.permission != "read":
             result = {
                 "ok": True,
@@ -696,8 +702,8 @@ class SystemTools:
             policy=policy,
             status=status,
             duration_ms=int((time.perf_counter() - started) * 1000),
-            arguments=arguments,
-            result=result,
+            arguments={} if context.transport=="automation" or name in getattr(self,"automation_mutations",()) else arguments,
+            result={"ok":result.get("ok")} if context.transport=="automation" or "automation" in name else result,
         )
 
     async def approve(self, approval_id: str) -> dict[str, Any]:
@@ -706,7 +712,8 @@ class SystemTools:
         approval = await self.control.get_approval(approval_id)
         if not approval or approval["status"] != "pending":
             return {"ok": False, "error": "Pending approval not found"}
-        await self.control.resolve_approval(approval_id, "approved")
+        if not await self.control.db.execute("UPDATE tool_approvals SET status='approved' WHERE id=? AND status='pending'",(approval_id,)):
+            return {"ok":False,"error":"Действие уже обработано"}
         return await self.execute(
             approval["tool_name"],
             approval["arguments"],

@@ -4,6 +4,20 @@ All notable changes follow Keep a Changelog. Versions use Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-17
+
+### Added
+
+- Automation Center with a guided builder, inactive templates, calendar and event triggers, manual controls, execution history and notifications.
+- SQLite v7 schedules, measured state, bounded catch-up, cancellation, failure recovery and transactionally queued Telegram delivery.
+- Agent-assisted drafting, 15 automation Skills, backend-validated comparisons, morning and evening briefings, public JSON, GitHub, RSS, local metrics and scoped MCP reads.
+- Automation tools for Desktop, Telegram, the loopback API and MCP. Background inference uses the shared runtime and yields to waiting interactive calls.
+
+### Changed
+
+- SchedulerService now checks automation work alongside existing backups and reminders. Interrupted actions and uncertain Telegram deliveries require review.
+- Windows packages include the timezone database. Release smoke tests verify the packaged automation queue and MCP discovery.
+
 ## [0.6.0] - 2026-12-12
 
 ### Added

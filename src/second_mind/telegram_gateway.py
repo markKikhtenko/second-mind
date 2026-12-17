@@ -244,6 +244,8 @@ class TelegramGateway:
         if not parts or not parts[0].startswith("/"):
             return None
         command = parts[0].split("@", 1)[0].casefold()
+        if command in {"/automations","/briefing","/notifications","/confirm","/deny","/automation"}:
+            return None
         if command == "/start":
             return (
                 "**Second Mind готов к работе.**\n\n"
@@ -253,6 +255,7 @@ class TelegramGateway:
         if command == "/help":
             return (
                 "**Команды**\n"
+                "- /automations — задания, /briefing — сводка, /notifications — уведомления\n"
                 "- /status — состояние Core, модели и доставки\n"
                 "- /cancel — отменить текущий запрос\n"
                 "- /new — новый диалог без удаления долговременной памяти\n\n"
@@ -603,6 +606,8 @@ class TelegramGateway:
         return html.unescape(re.sub(r"<[^>]+>", "", value))
 
     async def _send_item(self, item: dict[str, Any]) -> None:
+        if str(item["id"]).startswith("automation:") and int(item["chat_id"]) not in self.settings.telegram_allowed_user_ids:
+            raise PermissionError("Получатель уведомлений больше не разрешён")
         if not self.bot:
             raise RuntimeError("Telegram bot is stopped")
         chunks = format_telegram_message(str(item["markdown_text"]))
@@ -670,12 +675,16 @@ class TelegramGateway:
                 await self._send_item(item)
             except asyncio.CancelledError:
                 await self.outbox.failed(
-                    item["id"], "Gateway stopped during delivery", next_attempt_at=self._now()
+                    item["id"], "Gateway stopped during delivery", next_attempt_at=None if str(item["id"]).startswith("automation:") else self._now()
                 )
                 raise
             except Exception as exc:
                 attempts = int(item.get("attempts") or 1)
                 delay = self._retry_delay(exc, attempts)
+                if str(item["id"]).startswith("automation:") and isinstance(exc,(TimeoutError,TelegramNetworkError)):
+                    # The remote API may have accepted the message. Require an explicit retry.
+                    await self.outbox.failed(item["id"], "Нет подтверждения Telegram. Перед повтором проверьте чат.",next_attempt_at=None)
+                    continue
                 if attempts >= MAX_DELIVERY_ATTEMPTS:
                     delay = None
                 next_attempt = (

@@ -340,7 +340,7 @@ def test_all_desktop_pages_construct_and_themes_apply() -> None:
     client = FakeClient()
     window = MainWindow(client, theme, FakeController())  # type: ignore[arg-type]
     window.show()
-    assert len(window.pages) == 20
+    assert len(window.pages) == 21
     assert set(window.sidebar.buttons) == set(window.pages)
     window.open_page("storage")
     assert window.stack.currentWidget() is window.pages["storage"]
@@ -355,3 +355,43 @@ def test_all_desktop_pages_construct_and_themes_apply() -> None:
     window._force_quit = True
     window.close()
     app.processEvents()
+
+
+def test_automation_wizard_to_sqlite(container) -> None:
+    from fastapi.testclient import TestClient
+
+    from second_mind.api import create_app
+    from second_mind.automation_catalog import preset
+    from second_mind.automation_ui import AutomationPage, Builder
+
+    app = QApplication.instance() or QApplication([])
+    theme = ThemeManager(app)
+    with TestClient(create_app(container)) as api:
+        class Client:
+            def request(self, method, path, **kwargs):
+                response = api.request(method, "/api" + path, **kwargs)
+                response.raise_for_status()
+                return response.json()
+
+        page = AutomationPage(Client(), theme)
+        page.work = lambda operation, success, error=None: success(operation())
+        page.refresh()
+        dlg = Builder(page, preset("disk"), advanced=True)
+        dlg.show()
+        schedule = dlg.f.widgets["schedule"]
+        schedule.setCurrentIndex(schedule.findData("weekdays"))
+        dlg.f.widgets["time"].setText("08:30")
+        for _ in dlg.steps:
+            QTest.mouseClick(dlg.next, Qt.MouseButton.LeftButton)
+        assert dlg.result() == QDialog.DialogCode.Accepted
+        (record,) = page.data["items"]
+        assert record["status"] == "active" and record["next_at"]
+        assert record["config"]["schedule"] == "weekdays"
+        assert record["config"]["time"] == "08:30"
+        assert record["config"]["conditions"][0]["target"] == 20
+        for i in range(page.tabs.count()):
+            page.tabs.setCurrentIndex(i)
+            app.processEvents()
+        page.close()
+        page.deleteLater()
+    app.removeEventFilter(theme)

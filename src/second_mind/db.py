@@ -7,6 +7,8 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any, TypeVar
 
+from .automation_schema import SCHEMA
+
 T = TypeVar("T")
 
 
@@ -736,6 +738,7 @@ MIGRATIONS: list[tuple[int, str]] = [
             ON calendar_event_cache(integration_id,calendar_id,start_at,end_at,deleted);
         """,
     ),
+    (7, SCHEMA),
 ]
 
 
@@ -764,7 +767,7 @@ class Database:
             upgrading_memory_engine = 5 not in applied
             for version, script in MIGRATIONS:
                 if version not in applied:
-                    connection.executescript(script)
+                    connection.executescript("BEGIN IMMEDIATE;\n" + script)
                     connection.execute(
                         "INSERT INTO schema_migrations(version) VALUES (?)", (version,)
                     )

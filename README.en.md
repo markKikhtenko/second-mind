@@ -4,6 +4,12 @@ Second Mind is a local-first personal AI assistant for Windows. It combines an i
 
 [Русская документация](README.md) · [Architecture](docs/architecture.md) · [Storage](docs/storage.md) · [Roadmap](ROADMAP.md) · [Security](SECURITY.md)
 
+## Version 0.7.0
+
+Schedule briefings, reminders, local checks and public-source monitoring in Automation Center. Review permissions before activation. Basic checks run without inference. The PC must be awake with Core running. Telegram uses the durable Outbox. See the [automation guide](docs/automations.md) and [execution model](docs/proactive-engine.md) in Russian.
+
+![Automation Center](docs/screenshots/v0.7.0/center.png)
+
 ## Version 0.6.0
 
 Version 0.6.0 adds Integration Center, secure desktop OAuth, Google Calendar, an outbound MCP client, calendar synchronization and backend-controlled external tools while keeping the intelligence core local.
@@ -56,7 +62,7 @@ Version 0.6.0 adds Integration Center, secure desktop OAuth, Google Calendar, an
 
 ## Windows installation
 
-Download `Second-Mind-Setup-0.6.0.exe` from [GitHub Releases](https://github.com/markKikhtenko/second-mind/releases). Python is not required. Setup bundles Core, Desktop, inbound/outbound MCP support, the Skill library, the detached updater and all HTTP, TLS and SOCKS runtime dependencies. Existing shortcuts and autostart state are left untouched during an update.
+Download `Second-Mind-Setup-0.7.0.exe` from [GitHub Releases](https://github.com/markKikhtenko/second-mind/releases). Python is not required. Setup bundles Core, Desktop, inbound/outbound MCP support, the Skill library, the detached updater and all HTTP, TLS and SOCKS runtime dependencies. Existing shortcuts and autostart state are left untouched during an update.
 
 Program files are installed per user. Data remains under `%LOCALAPPDATA%\Second Mind\Second Mind`, so normal reinstall and uninstall preserve the database, attachments and settings.
 

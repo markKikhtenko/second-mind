@@ -1008,7 +1008,7 @@ class TelegramOutboxRepository:
     async def recover_interrupted(self) -> int:
         now = utcnow()
         return await self.db.execute(
-            """UPDATE telegram_outbox SET status='retry_wait',next_attempt_at=?,
+            """UPDATE telegram_outbox SET status=CASE WHEN id LIKE 'automation:%' THEN 'failed' ELSE 'retry_wait' END,next_attempt_at=?,
             last_error='Core restarted while delivery acknowledgement was pending',
             updated_at=? WHERE status='sending'""",
             (now, now),

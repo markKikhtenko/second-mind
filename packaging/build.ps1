@@ -30,7 +30,7 @@ try {
     & $Python -m PyInstaller --noconfirm --clean --windowed --onedir --name second-mind-core `
         --add-data "skills;skills" `
         --hidden-import keyring.backends.Windows --hidden-import faster_whisper `
-        --hidden-import aiohttp_socks --hidden-import python_socks --collect-data certifi `
+        --hidden-import aiohttp_socks --hidden-import python_socks --collect-data certifi --collect-data tzdata `
         --copy-metadata faster-whisper --collect-data faster_whisper `
         --collect-binaries ctranslate2 `
         --collect-all av packaging/core_main.py
@@ -44,7 +44,7 @@ try {
 
     & $Python -m PyInstaller --noconfirm --clean --onedir --name second-mind-mcp `
         --hidden-import keyring.backends.Windows --hidden-import aiohttp_socks `
-        --hidden-import python_socks --collect-data certifi `
+        --hidden-import python_socks --collect-data certifi --collect-data tzdata `
         --exclude-module faster_whisper --exclude-module ctranslate2 --exclude-module av `
         --exclude-module onnxruntime --exclude-module tokenizers --exclude-module huggingface_hub `
         packaging/mcp_main.py

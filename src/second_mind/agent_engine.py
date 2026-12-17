@@ -14,6 +14,7 @@ from typing import Any
 
 import yaml
 
+from .automation_catalog import READS, SKILLS, WRITES
 from .config import AppSettings
 from .db import Database
 
@@ -31,6 +32,7 @@ def _slug(value: str) -> str:
     return slug.strip("-")[:80]
 
 
+
 BASE_PROMPT = (
     "You are an agent inside Second Mind, a local-first assistant. Respond in the user's "
     "language. Use only the tools supplied in this request. Never report success until a tool "
@@ -42,6 +44,11 @@ BASE_PROMPT = (
 
 
 BUILTIN_AGENTS: dict[str, dict[str, Any]] = {
+    "automation": {
+        "name":"Automation Agent","description":"Расписания, проверки и сводки",
+        "system_prompt":BASE_PROMPT+" Find by name. Explain the schedule, sources, conditions and recipients before requesting approval. Never confirm your own actions.",
+        "tools":[*READS,*WRITES,"create_task"],"skills":SKILLS,
+    },
     "personal": {
         "name": "Personal Agent",
         "description": "Диалог, консультации, общие вопросы и сводки",
@@ -387,9 +394,10 @@ class AgentEngineStore:
                 return
             await self.db.initialize()
             now = utcnow()
+            new_profiles = set()
             for agent_id, definition in BUILTIN_AGENTS.items():
                 payload = self._default_agent(agent_id, definition)
-                await self.db.execute(
+                created = await self.db.execute(
                     """INSERT OR IGNORE INTO agent_configs(
                     id,name,description,system_prompt,enabled,model,inherit_global_model,
                     temperature,reasoning_effort,context_limit,generation_limit,timeout_seconds,
@@ -398,6 +406,8 @@ class AgentEngineStore:
                     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     self._agent_values(payload, now, now),
                 )
+                if created:
+                    new_profiles.add(agent_id)
                 await self._upgrade_unchanged_builtin(agent_id, payload, now)
             root = bundled_skills_path()
             if root.exists():
@@ -426,6 +436,8 @@ class AgentEngineStore:
                         skill_id, parsed, str(path), now
                     )
             for agent_id, definition in BUILTIN_AGENTS.items():
+                if agent_id not in new_profiles:
+                    continue
                 for skill_id in definition["skills"]:
                     await self.db.execute(
                         "INSERT OR IGNORE INTO agent_skills(agent_id,skill_id) VALUES(?,?)",
@@ -845,6 +857,8 @@ class AgentEngineStore:
     async def select_agent(self, text: str) -> dict[str, Any]:
         agents = {item["id"]: item for item in await self.list_agents() if item["enabled"]}
         normalized = text.casefold()
+        if "automation" in agents and any(s in normalized for s in ("автоматизац","по расписанию","мониторинг цены")):
+            return agents["automation"]
         scores = {
             agent_id: sum(1 for word in words if word in normalized)
             for agent_id, words in ROUTING_KEYWORDS.items()
@@ -918,6 +932,8 @@ class AgentEngineStore:
     async def select_tools(self, agent: dict[str, Any], text: str) -> list[str]:
         """Return the smallest safe tool schema set for common deterministic intents."""
         allowed = list(agent.get("tools", []))
+        if agent.get("id")=="automation":
+            return [name for name in allowed if name in READS+WRITES]
         if agent.get("id") != "task":
             return allowed
         normalized = text.casefold()

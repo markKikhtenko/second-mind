@@ -14,6 +14,8 @@ from fastapi import APIRouter, FastAPI, File, HTTPException, Query, Request, Upl
 from fastapi.responses import JSONResponse
 
 from . import __version__
+from .automation_api import register_api, rejected
+from .automation_rules import RuleError
 from .config import AppSettings
 from .container import Container
 from .llm import LLMUnavailable
@@ -86,6 +88,7 @@ def create_app(container: Container | None = None) -> FastAPI:
         lifespan=lifespan,
     )
     app.state.container = target
+    app.add_exception_handler(RuleError,rejected)
 
     @app.exception_handler(LLMUnavailable)
     async def llm_unavailable(_: Request, exc: LLMUnavailable) -> JSONResponse:
@@ -106,6 +109,8 @@ def create_app(container: Container | None = None) -> FastAPI:
         return JSONResponse(status_code=409, content={"detail": str(exc), "component": "storage"})
 
     router = APIRouter(prefix="/api")
+
+    register_api(router,target)
 
     @router.get("/ping")
     async def ping() -> dict[str, Any]:
@@ -142,6 +147,7 @@ def create_app(container: Container | None = None) -> FastAPI:
         return {
             "status": "ok",
             "time": utcnow(),
+            "automations": await target.automations.metrics(),
             "uptime_seconds": max(
                 0, int((datetime.now(UTC) - target.started_at).total_seconds())
             ),
@@ -1276,7 +1282,17 @@ def create_app(container: Container | None = None) -> FastAPI:
 
     @router.post("/storage/restore")
     async def storage_restore(value: StoragePathRequest) -> dict[str, Any]:
-        safety = await target.storage.restore(Path(value.path), confirmed=value.confirmed)
+        await target.automations.stop()
+        try:
+            safety = await target.storage.restore(Path(value.path), confirmed=value.confirmed)
+            await target.db.initialize()
+            # A snapshot can predate a completed action or a Telegram acknowledgement.
+            await target.db.execute("UPDATE automations SET status='attention',resume_at=NULL WHERE status IN ('active','paused')")
+            await target.db.execute("UPDATE automation_runs SET status='interrupted' WHERE status='queued'")
+            await target.db.execute("UPDATE telegram_outbox SET status='failed',last_error='Проверьте доставку после восстановления' WHERE id LIKE 'automation:%' AND status IN ('sending','retry_wait','pending')")
+            await target.db.execute("UPDATE notifications SET archived=1 WHERE sent_at IS NULL")
+        finally:
+            await target.automations.recover()
         return {"ok": True, "safety_backup": str(safety)}
 
     @router.post("/storage/export")
@@ -1302,7 +1318,11 @@ def create_app(container: Container | None = None) -> FastAPI:
 
     @router.post("/storage/move")
     async def storage_move(value: StoragePathRequest) -> dict[str, Any]:
-        old, new = await target.storage.move(Path(value.path), confirmed=value.confirmed)
+        await target.automations.stop()
+        try:
+            old, new = await target.storage.move(Path(value.path), confirmed=value.confirmed)
+        finally:
+            await target.automations.recover()
         return {"from": str(old), "to": str(new)}
 
     @router.get("/updates/check")

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import multiprocessing
+import sys
 from contextlib import suppress
 
 import uvicorn
@@ -19,6 +20,8 @@ async def serve() -> None:
         port=container.settings.api_port,
         log_level=container.settings.log_level.casefold(),
         access_log=False,
+        # Windowed PyInstaller processes can start without either console stream.
+        log_config=uvicorn.config.LOGGING_CONFIG if sys.stdout and sys.stderr else None,
     )
     server = uvicorn.Server(config)
     app.state.server = server

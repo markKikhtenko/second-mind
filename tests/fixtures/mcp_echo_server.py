@@ -3,11 +3,12 @@ from __future__ import annotations
 import argparse
 
 from mcp.server.mcpserver import MCPServer
+from mcp.types import ToolAnnotations
 
 mcp = MCPServer("Second Mind integration fixture")
 
 
-@mcp.tool()
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True,destructiveHint=False))
 async def echo(text: str) -> dict[str, object]:
     """Return untrusted text exactly as external data."""
     return {"echo": text, "source": "fixture", "untrusted": True}

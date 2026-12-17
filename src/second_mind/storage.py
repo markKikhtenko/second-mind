@@ -71,6 +71,11 @@ class StorageManager:
         "document_chunks",
         "consolidation_suggestions",
         "memory_consolidation_runs",
+        "automations",
+        "automation_state",
+        "automation_runs",
+        "automation_settings",
+        "notifications",
     )
 
     def __init__(

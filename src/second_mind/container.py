@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import sys
-from contextlib import suppress
+from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 
 from . import __version__
 from .agent_engine import AgentEngineStore
+from .automation_api import AutomationCommands
 from .config import AppSettings, ConfigManager, SecretStore
 from .db import Database
 from .integrations import IntegrationManager
@@ -18,6 +19,7 @@ from .memory_engine import (
     MemoryEngine,
     SQLiteVectorStore,
 )
+from .proactive import ProactiveEngine
 from .repositories import (
     ConversationRepository,
     DocumentRepository,
@@ -36,6 +38,15 @@ from .telegram_gateway import TelegramGateway
 from .tools import SystemTools
 from .updates import UpdateService
 
+
+class ModelGate(asyncio.Lock):
+    """Background inference waits outside the FIFO while interactive callers queue."""
+    @asynccontextmanager
+    async def background(self):
+        while self.locked():
+            await asyncio.sleep(0.05)
+        async with self:
+            yield
 
 class Container:
     def __init__(
@@ -66,7 +77,7 @@ class Container:
         self.agent_engine = AgentEngineStore(self.db, self.settings)
         self.integrations = IntegrationManager(self.db, self.settings, self.secrets)
         self.llm = LMStudioProvider(self.settings, self.secrets)
-        self.model_lock = asyncio.Lock()
+        self.model_lock = ModelGate()
         self.embedding_engine = EmbeddingEngine(self.settings, self.secrets, self.llm)
         self.vector_store = SQLiteVectorStore(self.db)
         self.entities = EntityRepository(self.db)
@@ -117,6 +128,9 @@ class Container:
         )
         self.tools.telegram_sender = self.telegram.send
         self.scheduler = SchedulerService(self.reminders, self.logs, self.storage)
+        self.automations = ProactiveEngine(self)
+        self.scheduler.automations = self.automations
+        self.chat.automation_commands = AutomationCommands(self)
         self.scheduler.telegram_sender = self.telegram.send
         self.updates = UpdateService(self.settings, __version__)
         self._llm_warmup_task: asyncio.Task[None] | None = None
@@ -128,6 +142,7 @@ class Container:
         await self.integrations.start()
         self.settings.attachments_dir.mkdir(parents=True, exist_ok=True)
         self.memory_engine.start()
+        await self.automations.recover()
         self.scheduler.start()
         if self.settings.llm_warmup_on_start:
             self.start_llm_warmup()
@@ -142,10 +157,11 @@ class Container:
             self._llm_warmup_task.cancel()
             with suppress(asyncio.CancelledError):
                 await self._llm_warmup_task
+        await self.scheduler.stop()
+        await self.automations.stop()
         await self.memory_engine.stop()
         await self.integrations.stop()
         await self.telegram.stop()
-        await self.scheduler.stop()
 
     def start_llm_warmup(self, model: str | None = None, *, restart: bool = False) -> None:
         if self._llm_warmup_task and not self._llm_warmup_task.done():

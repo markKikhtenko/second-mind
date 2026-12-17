@@ -103,7 +103,15 @@
 - [x] Calendar/integration/MCP Skills and shared Desktop/Telegram agent path
 - [ ] Full Windows AppContainer/VM isolation for untrusted local MCP executables (process control only in 0.6)
 - [ ] CalDAV/Outlook adapters behind explicit consent
-- [ ] Optional research provider with source capture
+- [x] Optional research provider with source capture
+
+## 0.7 — Proactive Assistant & Automations
+
+- [x] Local SQLite v7 schedules, event queue, deterministic conditions, recovery and run history
+- [x] Automation Center, guided setup, natural-language proposals and Telegram controls
+- [x] Personal briefings, read-only monitoring, bounded agents and per-action permissions
+- [x] Desktop notifications and durable Telegram Outbox handoff with quiet hours
+- [ ] Hardware-specific GPU admission controls and expanded live-provider test coverage
 
 ## 1.0
 

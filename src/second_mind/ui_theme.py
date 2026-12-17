@@ -86,6 +86,7 @@ LIGHT = Palette(
 
 
 ICON_PATHS: dict[str, str] = {
+    "automations": '<rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/><path d="M6 10v5q0 3 3 3h5M14 6h7M17.5 2.5v7"/>',
     "overview": '<rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/>',
     "assistant": '<path d="M21 12a8 8 0 0 1-8 8H7l-4 2 1.4-4.2A8.5 8.5 0 1 1 21 12Z"/><path d="M8 12h.01M12 12h.01M16 12h.01"/>',
     "inbox": '<path d="M4 4h16v15H4z"/><path d="M4 14h4l2 3h4l2-3h4"/>',

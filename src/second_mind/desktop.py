@@ -513,6 +513,9 @@ class DashboardPage(BasePage):
         for column in range(4):
             grid.setColumnStretch(column, 1)
         self.layout.addLayout(grid)
+        self.proactive = QLabel()
+        self.proactive.setWordWrap(True)
+        self.layout.addWidget(self.proactive)
         section = QLabel("Ресурсы")
         section.setObjectName("sectionTitle")
         self.layout.addWidget(section)
@@ -589,6 +592,8 @@ class DashboardPage(BasePage):
             "Работает",
             f"{data['core']['version']} • {format_duration(data.get('uptime_seconds'))}",
         )
+        if stats := data.get("automations"):
+            self.proactive.setText(f"Автоматизации · {stats['active']} активны   ·   ближайший запуск {local_datetime(stats['upcoming'])}   ·   сегодня {stats['completed']} выполнено, {stats['failed']} ошибок   ·   в очереди {stats['pending']} заданий, {stats['notifications']} уведомлений   ·   LLM {stats['calls']} вызовов / {stats['tokens']} токенов   ·   {stats['duration_ms']/1000:.1f} с")
         llm = data.get("llm", {})
         self.metrics["runtime"].set_value(
             "Доступен" if llm.get("available") else "Недоступен",
@@ -6108,6 +6113,7 @@ NAVIGATION = (
             ("memory", "Память", "memory", False),
             ("projects", "Проекты", "projects", False),
             ("calendar", "Календарь", "calendar", False),
+            ("automations","Автоматизации","automations",False),
             ("documents", "Документы", "documents", False),
         ),
     ),
@@ -6270,10 +6276,14 @@ class MainWindow(QMainWindow):
         )
         self._force_quit = False
         self._create_tray()
+        self.notice_timer = QTimer(self)
+        self.notice_timer.timeout.connect(self.pages["automations"].poll)
+        self.notice_timer.start(15000)
         self.open_page("overview")
         QTimer.singleShot(2500, self.updates_page.start_automatic_checks)
 
     def _create_pages(self) -> dict[str, BasePage]:
+        from .automation_ui import AutomationPage
         theme, client = self.theme, self.client
         return {
             "overview": self.dashboard,
@@ -6283,6 +6293,7 @@ class MainWindow(QMainWindow):
             "memory": MemoryPage(client, theme),
             "projects": ProjectsPage(client, theme),
             "calendar": CalendarPage(client, theme),
+            "automations": AutomationPage(client,theme),
             "documents": DocumentsPage(client, theme),
             "models": ReadOnlyPage(
                 client,
