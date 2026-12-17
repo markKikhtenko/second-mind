@@ -526,6 +526,108 @@ async def find_available_slots(
     return await execute("integration__google_calendar__available_slots", locals())
 
 
+@mcp.tool()
+async def list_attachments(query: str = "") -> dict[str, Any]:
+    """List attachments with local user approval."""
+    return await execute("list_attachments", locals())
+
+
+@mcp.tool()
+async def search_attachments(query: str = "") -> dict[str, Any]:
+    """Search attachments with local user approval."""
+    return await execute("search_attachments", locals())
+
+
+@mcp.tool()
+async def get_attachment(attachment_id: str) -> dict[str, Any]:
+    """Get attachment with local user approval."""
+    return await execute("get_attachment", locals())
+
+
+@mcp.tool()
+async def get_ocr_result(attachment_id: str, number: int = 1) -> dict[str, Any]:
+    """Get ocr result with local user approval."""
+    return await execute("get_ocr_result", locals())
+
+
+@mcp.tool()
+async def get_document_page(attachment_id: str, number: int = 1) -> dict[str, Any]:
+    """Get document page with local user approval."""
+    return await execute("get_document_page", locals())
+
+
+@mcp.tool()
+async def get_visual_evidence(attachment_id: str) -> dict[str, Any]:
+    """Get visual evidence with local user approval."""
+    return await execute("get_visual_evidence", locals())
+
+
+@mcp.tool()
+async def extract_document_tables(attachment_id: str, number: int = 1) -> dict[str, Any]:
+    """Extract document tables with local user approval."""
+    return await execute("extract_document_tables", locals())
+
+
+@mcp.tool()
+async def search_document_content(query: str = "") -> dict[str, Any]:
+    """Search document content with local user approval."""
+    return await execute("search_document_content", locals())
+
+
+@mcp.tool()
+async def get_model_capabilities() -> dict[str, Any]:
+    """Get model capabilities with local user approval."""
+    return await execute("get_model_capabilities", locals())
+
+
+@mcp.tool()
+async def get_model_status() -> dict[str, Any]:
+    """Get model status with local user approval."""
+    return await execute("get_model_status", locals())
+
+
+@mcp.tool()
+async def compare_images(ids: list[str], question: str = "") -> dict[str, Any]:
+    """Compare images with local user approval."""
+    return await execute("compare_images", locals())
+
+
+@mcp.tool()
+async def analyze_image(attachment_id: str) -> dict[str, Any]:
+    """Analyze image with local user approval."""
+    return await execute("analyze_image", locals())
+
+
+@mcp.tool()
+async def extract_image_text(attachment_id: str) -> dict[str, Any]:
+    """Extract image text with local user approval."""
+    return await execute("extract_image_text", locals())
+
+
+@mcp.tool()
+async def analyze_document(attachment_id: str) -> dict[str, Any]:
+    """Analyze document with local user approval."""
+    return await execute("analyze_document", locals())
+
+
+@mcp.tool()
+async def reprocess_attachment(attachment_id: str) -> dict[str, Any]:
+    """Reprocess attachment with local user approval."""
+    return await execute("reprocess_attachment", locals())
+
+
+@mcp.tool()
+async def index_attachment(attachment_id: str) -> dict[str, Any]:
+    """Index attachment with local user approval."""
+    return await execute("index_attachment", locals())
+
+
+@mcp.tool()
+async def link_attachment_to_entity(attachment_id: str, entity_id: str) -> dict[str, Any]:
+    """Link attachment to entity with local user approval."""
+    return await execute("link_attachment_to_entity", locals())
+
+
 def main() -> None:
     mcp.run(transport="stdio")
 

@@ -184,6 +184,9 @@ try {
         }
     }
     Start-Core $CleanData $CurrentVersion
+    $Python = Join-Path (Split-Path -Parent $PSScriptRoot) ".venv\Scripts\python.exe"
+    & $Python (Join-Path $PSScriptRoot "verify_multimodal.py") --url $ApiBaseUrl
+    if ($LASTEXITCODE -ne 0) { throw "Installed OCR/PDF/XLSX verification failed" }
     $created = Invoke-RestMethod -Method Post -Uri "$ApiBaseUrl/api/tasks" `
         -ContentType "application/json" -Body '{"title":"clean-install-marker"}'
     if (-not $created.id) { throw "Clean install API smoke test failed." }

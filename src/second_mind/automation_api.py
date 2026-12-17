@@ -191,6 +191,8 @@ class AutomationCommands:
                 rows = [r for r in rows if r["next_at"] and r["status"] == "active"]
             return rows[:100]
         if name in ("create_automation", "update_automation"):
+            if args.config.source in ("local_file","local_folder"):
+                raise RuleError("Выберите локальный источник в Desktop")
             return await e.save(args.config, getattr(args, "id", None), confirmed=True)
         if name == "get_automation_history":
             return await e.history(args.id)
@@ -239,7 +241,7 @@ class AutomationCommands:
             raw = call["function"]["arguments"]
             d = json.loads(raw) if isinstance(raw, str) else raw
             if (
-                d.get("source") in ("mcp", "memory", "price", "json", "http", "github", "rss")
+                d.get("source") in ("local_file","local_folder","mcp", "memory", "price", "json", "http", "github", "rss")
                 or d.get("action", "report") != "report"
             ):
                 raise RuleError("Подтвердите источник и действие через конструктор")

@@ -24,11 +24,19 @@ try {
     & $Python packaging/verify_audio_runtime.py
     if ($LASTEXITCODE -ne 0) { throw "Audio dependency verification failed with exit code $LASTEXITCODE" }
 
+    $WheelRoot = & $Python -c "import sysconfig; print(sysconfig.get_path('platlib'))"
+    & $Python -c "from second_mind.perception import ocr_info; print(ocr_info())"
+    if ($LASTEXITCODE -ne 0) { throw "Tesseract runtime verification failed" }
+
     & $Python packaging/generate_icons.py
     if ($LASTEXITCODE -ne 0) { throw "Icon generation failed with exit code $LASTEXITCODE" }
 
     & $Python -m PyInstaller --noconfirm --clean --windowed --onedir --name second-mind-core `
         --add-data "skills;skills" `
+        --add-data "src/second_mind/tessdata;second_mind/tessdata" `
+        --add-data "$WheelRoot/tesserocr.libs;tesserocr.libs" --collect-all pypdfium2_raw `
+        --copy-metadata tesserocr --copy-metadata Pillow --copy-metadata pypdfium2 `
+        --copy-metadata openpyxl --copy-metadata et-xmlfile --copy-metadata defusedxml `
         --hidden-import keyring.backends.Windows --hidden-import faster_whisper `
         --hidden-import aiohttp_socks --hidden-import python_socks --collect-data certifi --collect-data tzdata `
         --copy-metadata faster-whisper --collect-data faster_whisper `
@@ -45,6 +53,8 @@ try {
     & $Python -m PyInstaller --noconfirm --clean --onedir --name second-mind-mcp `
         --hidden-import keyring.backends.Windows --hidden-import aiohttp_socks `
         --hidden-import python_socks --collect-data certifi --collect-data tzdata `
+        --add-data "src/second_mind/tessdata;second_mind/tessdata" `
+        --add-data "$WheelRoot/tesserocr.libs;tesserocr.libs" --collect-all pypdfium2_raw `
         --exclude-module faster_whisper --exclude-module ctranslate2 --exclude-module av `
         --exclude-module onnxruntime --exclude-module tokenizers --exclude-module huggingface_hub `
         packaging/mcp_main.py

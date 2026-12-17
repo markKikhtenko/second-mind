@@ -26,6 +26,7 @@ Event = Literal[
     "automation_done",
 ]
 Source = Literal[
+    "local_file","local_folder",
     "morning",
     "evening",
     "week",

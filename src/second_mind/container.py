@@ -8,6 +8,8 @@ from pathlib import Path
 
 from . import __version__
 from .agent_engine import AgentEngineStore
+from .attachment_api import register_tools
+from .attachments import AttachmentManager
 from .automation_api import AutomationCommands
 from .config import AppSettings, ConfigManager, SecretStore
 from .db import Database
@@ -92,7 +94,9 @@ class Container:
             model_lock=self.model_lock,
         )
         self.speech = SpeechService(self.settings)
-        self.document_service = DocumentService(self.settings, self.documents)
+        self.attachments=AttachmentManager(self)
+        self.document_service = DocumentService(self.settings, self.documents,self.attachments)
+        self.speech.model_lock=self.model_lock
         self.tools = SystemTools(
             self.tasks,
             self.memories,
@@ -104,6 +108,7 @@ class Container:
             control=self.agent_engine,
             integrations=self.integrations,
         )
+        register_tools(self)
         self.integrations.attach(self.tools, self.agent_engine)
         self.chat = ChatService(
             self.llm,
@@ -117,6 +122,7 @@ class Container:
             memory_engine=self.memory_engine,
             model_lock=self.model_lock,
         )
+        self.chat.attachments=self.attachments
         self.telegram = TelegramGateway(
             self.settings,
             self.secrets,
@@ -141,6 +147,7 @@ class Container:
         await self.agent_engine.initialize()
         await self.integrations.start()
         self.settings.attachments_dir.mkdir(parents=True, exist_ok=True)
+        self.attachments.recovery=asyncio.create_task(self.attachments.recover())
         self.memory_engine.start()
         await self.automations.recover()
         self.scheduler.start()
@@ -157,6 +164,14 @@ class Container:
             self._llm_warmup_task.cancel()
             with suppress(asyncio.CancelledError):
                 await self._llm_warmup_task
+        if self.attachments.recovery:
+            self.attachments.recovery.cancel()
+            with suppress(asyncio.CancelledError):
+                await self.attachments.recovery
+        pending=list(self.attachments.active.values())
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending,return_exceptions=True)
         await self.scheduler.stop()
         await self.automations.stop()
         await self.memory_engine.stop()
@@ -172,7 +187,8 @@ class Container:
         async def run() -> None:
             self.llm_warmup_status = {"status": "loading", "model": model or self.settings.llm_model}
             try:
-                result = await self.llm.warmup(model)
+                async with self.model_lock.background():
+                    result = await self.llm.warmup(model)
                 self.llm_warmup_status = {"status": "loaded", **result}
             except Exception as exc:
                 self.llm_warmup_status = {"status": "failed", "error": str(exc)}

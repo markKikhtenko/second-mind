@@ -315,6 +315,9 @@ class Sources:
 
     async def read(self, c, now):
         source = c.source
+        if source in ("local_file","local_folder"):
+            from .attachment_sources import report
+            return await report(self.core,c)
         unit = c.unit
         if source in (
             "morning",

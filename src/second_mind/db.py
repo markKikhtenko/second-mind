@@ -7,6 +7,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any, TypeVar
 
+from .attachment_schema import ATTACHMENTS
 from .automation_schema import SCHEMA
 
 T = TypeVar("T")
@@ -739,6 +740,7 @@ MIGRATIONS: list[tuple[int, str]] = [
         """,
     ),
     (7, SCHEMA),
+    (8, ATTACHMENTS),
 ]
 
 
@@ -749,6 +751,7 @@ class Database:
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self.path, timeout=30)
         connection.row_factory = sqlite3.Row
+        connection.create_function("unicode_fold",1,lambda text: (text or "").casefold(),deterministic=True)
         connection.execute("PRAGMA foreign_keys=ON")
         connection.execute("PRAGMA journal_mode=WAL")
         connection.execute("PRAGMA busy_timeout=5000")

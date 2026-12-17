@@ -3,11 +3,9 @@ from __future__ import annotations
 import asyncio
 import base64
 import gc
-import hashlib
 import inspect
 import json
 import logging
-import mimetypes
 import re
 import shutil
 import sqlite3
@@ -19,10 +17,9 @@ from pathlib import Path
 from typing import Any
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
-from docx import Document as DocxDocument
-from pypdf import PdfReader
 
 from .agent_engine import AgentEngineStore, ContextManager, RunTrace
+from .attachments import clean
 from .config import AppSettings
 from .llm import LLMUnavailable, LMStudioProvider
 from .memory_engine import MemoryEngine
@@ -38,6 +35,7 @@ from .runtime_info import audio_runtime_info
 from .schemas import ChatResponse, MemoryCreate, TaskCreate, ToolEvent
 from .storage import StorageManager
 from .tools import SystemTools, ToolContext
+from .vision import check_ram
 
 logger = logging.getLogger(__name__)
 
@@ -102,8 +100,10 @@ class ChatService:
             answer = f"Сохранил в память: {memory['content']}"
         elif command in {"/tasks", "/задачи"}:
             tasks = await self.tasks.list("open", 20)
-            answer = "Открытых задач нет." if not tasks else "Открытые задачи:\n" + "\n".join(
-                f"• {item['title']}" for item in tasks
+            answer = (
+                "Открытых задач нет."
+                if not tasks
+                else "Открытые задачи:\n" + "\n".join(f"• {item['title']}" for item in tasks)
             )
         else:
             return None
@@ -111,13 +111,125 @@ class ChatService:
         return ChatResponse(conversation_id=conversation_id, text=answer)
 
     async def reply(
+        self, text: str, *, images=None, attachment_ids=None, analysis_mode=None, **kwargs
+    ) -> ChatResponse:
+        if not (images or attachment_ids):
+            return await self._reply(text, **kwargs)
+        started = time.perf_counter()
+        manager = self.attachments
+        keys = list(attachment_ids or [])
+        if len(keys) + len(images or []) > manager.opt.max_images:
+            raise ValueError("Превышено число вложений")
+        conversation = kwargs["conversation_id"] = kwargs.get("conversation_id") or str(
+            uuid.uuid4()
+        )
+        for image in images or []:
+            if len(image) > 35000000 or not re.match(r"^data:image/\w+;base64,", image):
+                raise ValueError("Ожидалось встроенное изображение")
+            row = await manager.receive(
+                "image",
+                base64.b64decode(image.split(",", 1)[1], validate=True),
+                kwargs.get("transport", "desktop"),
+                kwargs.get("external_id"),
+                conversation,
+            )
+            keys.append(row["id"])
+        stages = []
+        evidence = []
+        previews = []
+        mode = analysis_mode or manager.opt.mode
+        for key in keys:
+            row = await manager.get(key)
+            if (
+                row["retention"] == "dialog"
+                and row["conversation_id"]
+                and row["conversation_id"] != conversation
+            ):
+                raise ValueError("Вложение другого диалога")
+            await manager.db.execute(
+                "UPDATE attachments SET conversation_id=coalesce(conversation_id,?) WHERE id=?",
+                (conversation, key),
+            )
+            if mode == "save":
+                continue
+            row = await manager.process(key, text, mode)
+            stages.append(
+                dict(
+                    stage="attachment",
+                    message=row["filename"],
+                    details=dict(id=key, **row["timings"]),
+                )
+            )
+            evidence.append(await manager.evidence(row, text))
+            if row["kind"] == "image" and row["vision"]:
+                previews.append(await manager.page(key, preview=True))
+        if mode == "save":
+            answer = "Вложения сохранены без анализа."
+        else:
+            if len(evidence) > 1:
+                comparison = "Раздельный анализ. Сравнение по текстам и описаниям, пространственные различия не проверены."
+                if len(previews) == len(evidence) and re.search("сравн|отлич|compare", text, re.I):
+                    try:
+                        joint, timing = await manager.vision.analyze(previews, text)
+                        if joint:
+                            comparison = "Совместная интерпретация Vision: " + clean(joint)
+                            stages.append(
+                                dict(stage="attachment", message="Сравнение", details=timing)
+                            )
+                    except ValueError:
+                        pass
+                evidence[0]["comparison"] = comparison
+            budget = 12000 // len(evidence)
+            for item in evidence:
+                pages = item["pages"]
+                for page in pages:
+                    page["text"] = page["text"][: max(100, int(budget * 0.55 / max(1, len(pages))))]
+                item["vision_hypothesis"] = item["vision_hypothesis"][: budget // 4]
+                if "comparison" in item:
+                    item["comparison"] = item["comparison"][: budget // 4]
+            payload = "\n".join(json.dumps(item, ensure_ascii=False) for item in evidence)
+            try:
+                response = await self._reply(text, evidence=payload, stages=stages, **kwargs)
+                response.duration_ms = int((time.perf_counter() - started) * 1000)
+                response.timings["total_ms"] = response.duration_ms
+                return response
+            except (LLMUnavailable, MemoryError):
+                answer = "Основная модель недоступна. Локальное распознавание завершено. Поручение не подтверждено.\n"
+                for item in evidence:
+                    answer += "\n" + item["filename"] + "\n" + (item.get("warning") or "") + "\n"
+                    for page in item["pages"]:
+                        warning = (
+                            " · Проверьте сомнительные символы" if page.get("uncertain") else ""
+                        )
+                        answer += (
+                            f"\nСтр. {page['number']} · {page['engine']}{warning}\n\n"
+                            + "\n".join("    " + line for line in page["text"][:3000].splitlines())
+                            + "\n\n"
+                        )
+                    if item["vision_hypothesis"]:
+                        answer += "Гипотеза Vision: " + item["vision_hypothesis"]
+        transport = kwargs.get("transport", "desktop")
+        if mode == "save":
+            await self.conversations.add_message(
+                conversation, "user", text, transport, external_id=kwargs.get("external_id")
+            )
+        await self.conversations.add_message(conversation, "assistant", answer, transport)
+        return ChatResponse(
+            conversation_id=conversation,
+            text=answer,
+            trace=stages,
+            duration_ms=int((time.perf_counter() - started) * 1000),
+        )
+
+    async def _reply(
         self,
         text: str,
         *,
         conversation_id: str | None = None,
         transport: str = "desktop",
         user_id: str | None = None,
-        images: list[str] | None = None,
+        evidence: str = "",
+        stages: list | None = None,
         external_id: str | None = None,
         dry_run: bool = False,
         agent_id: str | None = None,
@@ -129,19 +241,32 @@ class ChatService:
         await self.conversations.add_message(
             conversation_id, "user", text, transport, external_id=external_id
         )
-        if self.automation_commands and not dry_run and (not images or text.lstrip().startswith("/")):
-            answer = await self.automation_commands.handle(text,transport,conversation_id,user_id)
+        if self.automation_commands and not dry_run and not evidence:
+            answer = await self.automation_commands.handle(
+                text, transport, conversation_id, user_id
+            )
             if answer is not None:
-                await self.conversations.add_message(conversation_id,"assistant",answer,transport)
-                return ChatResponse(conversation_id=conversation_id,text=answer)
-        command_result = await self._command(text, transport, conversation_id) if not dry_run else None
+                await self.conversations.add_message(
+                    conversation_id, "assistant", answer, transport
+                )
+                return ChatResponse(conversation_id=conversation_id, text=answer)
+        command_result = (
+            await self._command(text, transport, conversation_id)
+            if not dry_run and not evidence
+            else None
+        )
         if command_result:
             return command_result
         await self.engine.initialize()
         run_id = await self.engine.start_run(conversation_id, transport)
         trace = RunTrace(self.engine, run_id)
+        trace.items.extend(stages or [])
         await trace.add("classifying", "Определение намерения и профиля агента")
-        agent = await self.engine.get_agent(agent_id) if agent_id else await self.engine.select_agent(text)
+        agent = (
+            await self.engine.get_agent(agent_id)
+            if agent_id
+            else await self.engine.select_agent(text)
+        )
         if not agent or not agent["enabled"]:
             agent = await self.engine.select_agent(text)
         if skill_ids:
@@ -149,9 +274,38 @@ class ChatService:
             skills = [available[item] for item in skill_ids if item in available][:4]
         else:
             skills = await self.engine.select_skills(agent["id"], text)
+        if evidence and not skill_ids:
+            chosen = ["visual-grounding"]
+            if len(stages or []) > 1:
+                chosen.append("image-comparison")
+            choices = {
+                "ошиб": "screenshot-diagnostics",
+                "схем": "technical-diagram-analysis",
+                "распозна": "ocr-extraction",
+                "таблиц": "table-extraction",
+                "скан": "scanned-document-processing",
+                "документ": "document-intelligence",
+                "фото": "image-analysis",
+                "сохран": "attachment-management",
+                "уверен": "visual-uncertainty",
+                "откуда": "source-attribution",
+                "найди": "multimodal-retrieval",
+                "какой режим": "multimodal-routing",
+            }
+            chosen.extend(skill for word, skill in choices.items() if word in text.casefold())
+            enabled = {s["id"]: s for s in await self.engine.list_skills(enabled=True)}
+            special = [enabled[k] for k in chosen[:3] if k in enabled]
+            skills = (special + [s for s in skills if s["id"] not in chosen])[:4]
         selected_skill_ids = [item["id"] for item in skills]
         selected_tools = await self.engine.select_tools(agent, text)
         selected_tools = self._apply_auto_save_policy(selected_tools, text)
+        if evidence:
+            allowed = set()
+            if re.search(r"(создай|добавь|поставь|create|add).{0,35}(задач|task)", text, re.I):
+                allowed.add("create_task")
+            if re.search(r"запомни|remember", text, re.I):
+                allowed.add("save_memory")
+            selected_tools = [n for n in selected_tools if n in allowed]
         model = None if agent["inherit_global_model"] else agent.get("model")
         model = model or self.settings.llm_model
         await self.engine.update_run(
@@ -171,10 +325,20 @@ class ChatService:
         if (
             self.memory_engine
             and agent["memory_policy"] != "none"
-            and self.memory_engine.should_retrieve(text)
+            and (evidence or self.memory_engine.should_retrieve(text))
         ):
             retrieval = await self.memory_engine.retrieve(
-                text, conversation_id=conversation_id
+                text,
+                transient=(
+                    " ".join(
+                        page["text"][:150]
+                        for item in map(json.loads, evidence.split("\n"))
+                        for page in item.get("pages", [])[:1]
+                    )[:450]
+                    if evidence
+                    else ""
+                ),
+                conversation_id=conversation_id,
             )
             self._run_retrievals[run_id] = retrieval
             await trace.add(
@@ -185,14 +349,21 @@ class ChatService:
                 sources=len(retrieval["sources"]),
                 **retrieval["metrics"],
             )
+        context_start = time.perf_counter()
         messages = await self.context_manager.build(
             text=text,
             conversation_id=conversation_id,
             agent=agent,
             skills=skills,
-            images=images,
+            evidence=evidence,
             retrieval=retrieval,
         )
+        if evidence:
+            await trace.add(
+                "context_ready",
+                "Контекст собран",
+                duration_ms=int((time.perf_counter() - context_start) * 1000),
+            )
         events: list[ToolEvent] = []
         context = ToolContext(
             transport=transport,
@@ -225,6 +396,7 @@ class ChatService:
                         queue_wait_ms=int((time.perf_counter() - queue_started) * 1000),
                     )
                     while len(events) <= int(agent["max_tool_calls"]):
+                        check_ram(self.settings)
                         result = await self._complete(
                             messages, self.tools.schemas(tuple(selected_tools)), agent
                         )
@@ -278,7 +450,11 @@ class ChatService:
                                 "tool_calls": tool_calls,
                             }
                         )
-                        await trace.add("tools", "Проверка политик и выполнение инструментов", count=len(tool_calls))
+                        await trace.add(
+                            "tools",
+                            "Проверка политик и выполнение инструментов",
+                            count=len(tool_calls),
+                        )
                         batch_start = len(events)
                         for call in tool_calls:
                             function = call.get("function", {})
@@ -301,10 +477,26 @@ class ChatService:
                             )
                             spec = self.tools.specs.get(name)
                             mutation = bool(spec and spec.permission != "read")
-                            targets_new_task = name in {"update_task", "complete_task"} and str(
-                                arguments.get("task_id") or ""
-                            ) in created_task_ids
-                            if targets_new_task:
+                            targets_new_task = (
+                                name in {"update_task", "complete_task"}
+                                and str(arguments.get("task_id") or "") in created_task_ids
+                            )
+                            if (
+                                name in getattr(self.tools, "attachment_names", ())
+                                and name not in selected_tools
+                            ) or (
+                                evidence
+                                and (
+                                    name not in selected_tools
+                                    or clean(signature) != signature
+                                    or completed_mutations
+                                )
+                            ):
+                                tool_result = {
+                                    "ok": False,
+                                    "error": "Действие не разрешено исходным поручением",
+                                }
+                            elif targets_new_task:
                                 tool_result = {
                                     "ok": False,
                                     "executed": False,
@@ -347,13 +539,17 @@ class ChatService:
                                 task_id = str((tool_result.get("task") or {}).get("id") or "")
                                 if task_id:
                                     created_task_ids.add(task_id)
-                            events.append(ToolEvent(name=name, arguments=arguments, result=tool_result))
+                            events.append(
+                                ToolEvent(name=name, arguments=arguments, result=tool_result)
+                            )
                             messages.append(
                                 {
                                     "role": "tool",
                                     "tool_call_id": call.get("id", name),
                                     "name": name,
-                                    "content": json.dumps(tool_result, ensure_ascii=False, default=str),
+                                    "content": json.dumps(
+                                        tool_result, ensure_ascii=False, default=str
+                                    ),
                                 }
                             )
                             await self.engine.update_run(run_id, tool_calls=len(events))
@@ -365,12 +561,17 @@ class ChatService:
                             token in text.casefold()
                             for token in ("задач", "напомни", "поруч", "task", "remind")
                         )
-                        if len(batch) == 1 and not mixed_memory_task and batch[0].name in {
-                            "create_task",
-                            "update_task",
-                            "complete_task",
-                            "create_reminder",
-                        }:
+                        if (
+                            len(batch) == 1
+                            and not mixed_memory_task
+                            and batch[0].name
+                            in {
+                                "create_task",
+                                "update_task",
+                                "complete_task",
+                                "create_reminder",
+                            }
+                        ):
                             await trace.add(
                                 "completed",
                                 "Итог сформирован из проверенных результатов инструментов",
@@ -443,13 +644,17 @@ class ChatService:
         except Exception as exc:
             duration = int((time.perf_counter() - started) * 1000)
             await self.logs.add(
-                agent["id"], "chat", "failed", duration, {"error": str(exc)[:1000], "run_id": run_id}
+                agent["id"],
+                "chat",
+                "failed",
+                duration,
+                {"error": type(exc).__name__ if evidence else str(exc)[:1000], "run_id": run_id},
             )
             await self.engine.update_run(
                 run_id,
                 stage="failed",
                 status="failed",
-                error=str(exc)[:2000],
+                error=type(exc).__name__ if evidence else str(exc)[:2000],
                 trace_json=json.dumps(trace.items, ensure_ascii=False),
                 finished_at=datetime.now(UTC).isoformat(),
                 duration_ms=duration,
@@ -461,7 +666,11 @@ class ChatService:
             self._run_retrievals.pop(run_id, None)
 
     async def _complete(
-        self, messages: list[dict[str, Any]], schemas: list[dict[str, Any]], agent: dict[str, Any], attempts: int = 2
+        self,
+        messages: list[dict[str, Any]],
+        schemas: list[dict[str, Any]],
+        agent: dict[str, Any],
+        attempts: int = 2,
     ) -> dict[str, Any]:
         method = self.llm.complete
         parameters = inspect.signature(method).parameters
@@ -692,10 +901,7 @@ class ChatService:
                 for event in failed:
                     result = event.result
                     if result.get("requires_confirmation"):
-                        detail = (
-                            "требуется подтверждение"
-                            f" (код {result.get('approval_id')})"
-                        )
+                        detail = f"требуется подтверждение (код {result.get('approval_id')})"
                     else:
                         detail = str(result.get("error") or "неизвестная ошибка")
                     lines.append(f"- {event.name}: {detail}.")
@@ -711,9 +917,7 @@ class ChatService:
                 for token in re.findall(r"[\w-]+", serialized.casefold(), flags=re.UNICODE)
                 if len(token) >= 5 and not token.isdigit()
             )
-        answer_tokens = set(
-            re.findall(r"[\w-]+", answer.casefold(), flags=re.UNICODE)
-        )
+        answer_tokens = set(re.findall(r"[\w-]+", answer.casefold(), flags=re.UNICODE))
         if salient and salient.isdisjoint(answer_tokens):
             return "Выполнено:\n" + "\n".join(
                 f"- {self._event_summary(event)}" for event in successful
@@ -787,6 +991,11 @@ class SpeechService:
             self._loading = False
 
     async def transcribe(self, path: Path) -> dict[str, Any]:
+        async with getattr(self, "model_lock", asyncio.Lock()):
+            check_ram(self.settings)
+            return await self._transcribe(path)
+
+    async def _transcribe(self, path):
         await self.load()
         logger.info(
             "speech_audio stage=transcribe status=started format=%s size_bytes=%d",
@@ -843,37 +1052,10 @@ class SpeechService:
 
 
 class DocumentService:
-    ALLOWED_SUFFIXES = {
-        ".txt",
-        ".md",
-        ".csv",
-        ".json",
-        ".yaml",
-        ".yml",
-        ".log",
-        ".ini",
-        ".toml",
-        ".conf",
-        ".pdf",
-        ".docx",
-    }
-
-    def __init__(self, settings: AppSettings, documents: DocumentRepository) -> None:
+    def __init__(self, settings: AppSettings, documents: DocumentRepository, attachments) -> None:
         self.settings = settings
         self.documents = documents
-
-    @staticmethod
-    def _extract(path: Path) -> str:
-        suffix = path.suffix.casefold()
-        if suffix in {".txt", ".md", ".csv", ".json", ".yaml", ".yml", ".log", ".ini", ".toml", ".conf"}:
-            return path.read_text(encoding="utf-8", errors="replace")
-        if suffix == ".pdf":
-            reader = PdfReader(str(path))
-            return "\f".join(page.extract_text() or "" for page in reader.pages)
-        if suffix == ".docx":
-            document = DocxDocument(str(path))
-            return "\n".join(paragraph.text for paragraph in document.paragraphs)
-        raise ValueError(f"Unsupported document type: {suffix}")
+        self.attachments = attachments
 
     def _chunks(self, text: str) -> list[dict[str, Any]]:
         target = self.settings.document_chunk_chars
@@ -923,31 +1105,11 @@ class DocumentService:
     async def ingest_bytes(
         self, filename: str, data: bytes, media_type: str | None = None, source: str = "upload"
     ) -> dict[str, Any]:
-        safe_name = Path(filename).name
-        suffix = Path(safe_name).suffix.casefold()
-        if suffix not in self.ALLOWED_SUFFIXES:
-            raise ValueError(
-                "Supported document types: txt, md, csv, json, yaml, logs, configs, pdf, docx"
-            )
-        digest = hashlib.sha256(data).hexdigest()
-        self.settings.attachments_dir.mkdir(parents=True, exist_ok=True)
-        path = self.settings.attachments_dir / f"{digest}{suffix}"
-        if not path.exists():
-            await asyncio.to_thread(path.write_bytes, data)
-        extracted = await asyncio.to_thread(self._extract, path)
-        document = await self.documents.create(
-            filename=safe_name,
-            media_type=media_type or mimetypes.guess_type(safe_name)[0] or "application/octet-stream",
-            storage_path=str(path),
-            sha256=digest,
-            extracted_text=extracted,
-            source=source,
-        )
-        existing_chunks = await self.documents.chunks(document["id"], 1)
-        if not existing_chunks:
-            await self.documents.replace_chunks(document["id"], self._chunks(extracted))
-        document["chunks"] = len(await self.documents.chunks(document["id"], 10_000))
-        return document
+        row = await self.attachments.receive(filename, data, source, retention="knowledge")
+        result = await self.attachments.process(row["id"], mode="ocr")
+        doc = await self.documents.get(result["document_id"])
+        doc["chunks"] = len(await self.documents.chunks(doc["id"], 10000))
+        return doc
 
     async def delete(self, document_id: str) -> bool:
         row = await self.documents.delete(document_id)
@@ -957,7 +1119,12 @@ class DocumentService:
         other = await self.documents.db.fetch_one(
             "SELECT id FROM documents WHERE storage_path=?", (str(path),)
         )
-        if not other and path.exists() and path.parent == self.settings.attachments_dir:
+        if (
+            row["source"] != "attachment"
+            and not other
+            and path.exists()
+            and path.parent == self.settings.attachments_dir
+        ):
             path.unlink(missing_ok=True)
         return True
 
@@ -995,8 +1162,15 @@ class SchedulerService:
                 coalesce=True,
             )
             if self.automations:
-                self.scheduler.add_job(self.automations.tick, "interval", seconds=10,
-                    id="automation-queue", max_instances=1, coalesce=True, misfire_grace_time=60)
+                self.scheduler.add_job(
+                    self.automations.tick,
+                    "interval",
+                    seconds=10,
+                    id="automation-queue",
+                    max_instances=1,
+                    coalesce=True,
+                    misfire_grace_time=60,
+                )
             self.scheduler.start()
 
     async def stop(self) -> None:
@@ -1019,12 +1193,6 @@ class SchedulerService:
                     "failed",
                     details={"error": str(exc), "reminder_id": reminder["id"]},
                 )
-
-
-def image_data_url(path: Path, media_type: str | None = None) -> str:
-    mime = media_type or mimetypes.guess_type(path.name)[0] or "image/jpeg"
-    encoded = base64.b64encode(path.read_bytes()).decode("ascii")
-    return f"data:{mime};base64,{encoded}"
 
 
 def backup_data(settings: AppSettings, destination: Path) -> Path:

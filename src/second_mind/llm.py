@@ -79,7 +79,7 @@ class LMStudioProvider:
     async def list_models(self, *, base_url: str | None = None) -> list[dict[str, Any]]:
         address = self._base_url(base_url)
         timeout = min(self.settings.llm_timeout_seconds, 10)
-        async with httpx.AsyncClient(timeout=timeout, transport=self.transport) as client:
+        async with httpx.AsyncClient(timeout=timeout, transport=self.transport,trust_env=False) as client:
             try:
                 response = await client.get(
                     f"{address}/api/v1/models", headers=self._headers()
@@ -101,6 +101,7 @@ class LMStudioProvider:
                         self._normalize_model(
                             {
                                 "key": item.get("id"),
+                                "capabilities":item.get("capabilities"),
                                 "display_name": item.get("id"),
                                 "type": self._openai_model_type(item.get("id")),
                                 "status": "loaded",
@@ -192,7 +193,7 @@ class LMStudioProvider:
         load_started = time.perf_counter()
         try:
             async with httpx.AsyncClient(
-                timeout=self.settings.llm_timeout_seconds,
+                trust_env=False,timeout=self.settings.llm_timeout_seconds,
                 transport=self.transport,
             ) as client:
                 response = await client.post(
@@ -252,12 +253,12 @@ class LMStudioProvider:
         }
         if max_tokens is not None:
             body["max_tokens"] = max_tokens
-        if reasoning_effort:
+        if reasoning_effort and model != self.settings.multimodal.vision_model:
             body["reasoning_effort"] = reasoning_effort
         inference_started = time.perf_counter()
         try:
             async with httpx.AsyncClient(
-                timeout=timeout_seconds or self.settings.llm_timeout_seconds,
+                trust_env=False,timeout=timeout_seconds or self.settings.llm_timeout_seconds,
                 transport=self.transport,
             ) as client:
                 response = await client.post(

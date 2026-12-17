@@ -104,6 +104,11 @@ class ProactiveEngine:
 
     async def validate(self, c, probe=False):
         opts = await self.options()
+        if c.source in ("local_file","local_folder"):
+            from .attachment_sources import selected
+            if c.action!="report" or "telegram" in c.channels or c.schedule=="event":
+                raise RuleError("Для файлов доступны локальные отчёты по расписанию")
+            await asyncio.to_thread(selected,c)
         if c.source == "suggestions" and (not opts.suggestions or c.autonomy < 2):
             raise RuleError("Включите предложения в настройках и выберите уровень 2")
         if c.schedule == "cron":

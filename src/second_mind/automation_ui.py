@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDialog,
+    QFileDialog,
     QFormLayout,
     QHBoxLayout,
     QLabel,
@@ -268,6 +269,17 @@ class Builder(QDialog):
         f.field(form, "endpoint", "Адрес / запрос").setPlaceholderText(
             "URL, owner/repo для GitHub или фраза из памяти"
         )
+        def choose():
+            if source.currentData()=="local_folder":
+                value=QFileDialog.getExistingDirectory(self,"Папка для индексации")
+            else:
+                value=QFileDialog.getOpenFileName(self,"Файл для распознавания")[0]
+            if value:
+                f.widgets["endpoint"].setText(value)
+        browse=button("Выбрать локальный источник…",choose)
+        form.addRow("Разрешить чтение",browse)
+        hint=label("В поле инструкции можно указать фрагмент для отбора строк. Папка индексируется без подпапок и без Vision.","muted")
+        form.addRow(hint)
         f.field(form, "local_http", "Разрешаю локальный адрес для этой проверки HTTP")
         f.field(
             form,
@@ -295,8 +307,10 @@ class Builder(QDialog):
 
         def provider(*_, form=form):
             key = source.currentData()
+            form.setRowVisible(browse,key in ("local_folder","local_file"))
+            form.setRowVisible(hint,key in ("local_folder","local_file"))
             for name, allowed in {
-                "endpoint": "github json rss price http memory",
+                "endpoint": "github json rss price http memory local_folder local_file",
                 "tool": "mcp",
                 "arguments": "mcp",
                 "local_http": "http",

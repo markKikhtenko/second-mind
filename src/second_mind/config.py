@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from contextlib import suppress
 from pathlib import Path
 from typing import Any, Literal
@@ -20,12 +21,30 @@ def default_data_dir() -> Path:
     return Path(override).expanduser().resolve() if override else user_data_path(APP_NAME, APP_NAME)
 
 
+class MultimodalSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    vision_model: str | None = Field(None, max_length=300)
+    strategy: Literal["balanced", "economy", "manual"] = "balanced"
+    language: Literal["rus+eng", "eng", "rus"] = "rus+eng"
+    quality: Literal["normal", "clean", "binary"] = "normal"
+    mode: Literal["auto", "ocr", "vision", "both", "save"] = "auto"
+    retention: Literal["dialog", "original", "results", "knowledge"] = "dialog"
+    ttl_days: int = Field(7, ge=1, le=3650)
+    max_pages: int = Field(100, ge=1, le=500)
+    max_images: int = Field(5, ge=1, le=8)
+    vision_edge: int = Field(1600, ge=512, le=3072)
+    timeout: int = Field(120, ge=10, le=600)
+    pdf_dpi: int = Field(200, ge=96, le=300)
+    min_ram_mb: int = Field(768, ge=256, le=32768)
+
+
 class AppSettings(BaseModel):
     """Non-secret settings persisted as JSON in the local application directory."""
 
     model_config = ConfigDict(extra="ignore", validate_assignment=True)
 
     data_dir: Path = Field(default_factory=default_data_dir)
+    multimodal: MultimodalSettings = Field(default_factory=MultimodalSettings)
     api_host: str = "127.0.0.1"
     api_port: int = Field(default=8765, ge=1024, le=65535)
     llm_base_url: str = "http://127.0.0.1:1234"
@@ -43,9 +62,7 @@ class AppSettings(BaseModel):
     rag_context_chars: int = Field(default=8_000, ge=1_000, le=100_000)
     document_chunk_chars: int = Field(default=1_600, ge=400, le=20_000)
     document_chunk_overlap: int = Field(default=240, ge=0, le=5_000)
-    memory_auto_save_mode: Literal["explicit", "conservative", "balanced", "extended"] = (
-        "balanced"
-    )
+    memory_auto_save_mode: Literal["explicit", "conservative", "balanced", "extended"] = "balanced"
     memory_consolidation_enabled: bool = True
     memory_consolidation_batch_size: int = Field(default=100, ge=10, le=5_000)
     telegram_allowed_user_ids: list[int] = Field(default_factory=list)
@@ -78,8 +95,10 @@ class AppSettings(BaseModel):
     @classmethod
     def normalize_llm_url(cls, value: str) -> str:
         value = value.rstrip("/")
-        if not value.startswith(("http://127.0.0.1", "http://localhost", "http://[::1]")):
-            raise ValueError("External LLM endpoints require an explicit provider adapter and consent")
+        if not re.fullmatch(r"http://(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?", value):
+            raise ValueError(
+                "External LLM endpoints require an explicit provider adapter and consent"
+            )
         return value
 
     @field_validator("embedding_base_url")
@@ -88,7 +107,7 @@ class AppSettings(BaseModel):
         if value is None or not value.strip():
             return None
         normalized = value.rstrip("/")
-        if not normalized.startswith(("http://127.0.0.1", "http://localhost", "http://[::1]")):
+        if not re.fullmatch(r"http://(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?", normalized):
             raise ValueError("External embedding endpoints are disabled; use a local Runtime")
         return normalized
 

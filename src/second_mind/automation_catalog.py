@@ -1,6 +1,7 @@
 """Inactive presets shared by the wizard, interpreter and Agent Engine."""
 
 LABELS = {
+    "local_file":"Распознать выбранный файл","local_folder":"Индексировать новые файлы папки",
     "morning": "Утренняя сводка",
     "evening": "Вечерняя сводка",
     "week": "План на неделю",
@@ -103,6 +104,8 @@ def preset(key):
         c.update(conditions=[{"op": "gt", "target": 0}], mode="change")
     if key in ("github", "rss", "json", "mcp", "integrations", "memory"):
         c.update(mode="change", baseline=True)
+    if key in ("local_file","local_folder"):
+        c.update(timeout=240,mode="change",retries=0)
     if key == "github":
         c.update(endpoint="markKikhtenko/second-mind")
     if key == "price":

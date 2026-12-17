@@ -613,6 +613,8 @@ class SystemTools:
                 result = {"ok": False, "error": "Invalid tool arguments", "details": details}
             await self._record(name, arguments, context, policy, result, started)
             return result
+        if name in getattr(self,"attachment_names",()) and context.transport=="mcp":
+            policy="confirm"
         requires_confirmation = policy == "confirm" or (
             spec.permission == "external"
             and self.control is None
@@ -703,7 +705,7 @@ class SystemTools:
             status=status,
             duration_ms=int((time.perf_counter() - started) * 1000),
             arguments={} if context.transport=="automation" or name in getattr(self,"automation_mutations",()) else arguments,
-            result={"ok":result.get("ok")} if context.transport=="automation" or "automation" in name else result,
+            result={"ok":result.get("ok")} if context.transport=="automation" or "automation" in name or name in getattr(self,"attachment_names",()) else result,
         )
 
     async def approve(self, approval_id: str) -> dict[str, Any]:

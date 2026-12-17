@@ -118,7 +118,7 @@ class EmbeddingEngine:
             for attempt in range(3):
                 try:
                     async with httpx.AsyncClient(
-                        timeout=min(self.settings.llm_timeout_seconds, 120),
+                        trust_env=False,timeout=min(self.settings.llm_timeout_seconds, 120),
                         transport=self.transport,
                     ) as client:
                         response = await client.post(
@@ -1046,6 +1046,7 @@ class MemoryEngine:
             "source_type": "document",
             "source_ref": source.get("document_id"),
             "category": "document",
+            "provenance": json.loads(source.get("metadata_json") or "{}"),
             "created_at": source.get("created_at"),
             "page_number": source.get("page_number"),
             "section": source.get("section"),
@@ -1249,10 +1250,10 @@ class MemoryEngine:
         }
 
     async def retrieve(
-        self, query: str, *, conversation_id: str | None = None
+        self, query: str, *, conversation_id: str | None = None, transient: str=""
     ) -> dict[str, Any]:
         started = time.perf_counter()
-        search = await self.hybrid_search(query)
+        search = await self.hybrid_search(query+" "+transient if transient else query)
         sources: list[dict[str, Any]] = []
         blocks: list[str] = []
         used = 0
@@ -1268,6 +1269,7 @@ class MemoryEngine:
                     "source",
                     "source_ref",
                     "page_number",
+                    "provenance",
                     "section",
                     "status",
                     "score",

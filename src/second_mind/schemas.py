@@ -5,6 +5,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from .config import MultimodalSettings
+
 TaskStatus = Literal["open", "in_progress", "completed", "cancelled"]
 KnowledgeType = Literal[
     "fact",
@@ -199,6 +201,8 @@ class ChatRequest(BaseModel):
     conversation_id: str | None = None
     transport: Literal["desktop", "telegram", "api"] = "desktop"
     user_id: str | None = None
+    attachment_ids: list[str] = Field(default_factory=list,max_length=8)
+    analysis_mode: Literal["ocr","vision","both","save","auto"] | None = None
     images: list[str] = Field(default_factory=list, max_length=8)
     dry_run: bool = False
 
@@ -291,7 +295,9 @@ class PlaygroundRequest(BaseModel):
     mode: Literal["dry_run", "execution"] = "dry_run"
 
 
+
 class SettingsPatch(BaseModel):
+    multimodal: MultimodalSettings | None = None
     llm_base_url: str | None = None
     llm_model: str | None = None
     llm_warmup_on_start: bool | None = None

@@ -253,7 +253,7 @@ class StatusPill(QLabel):
         self.setText(text)
         self.setStyleSheet(
             f"QLabel {{ color:{foreground}; background:{background}; border-radius:9px; "
-            "padding:3px 8px; font-size:11px; font-weight:650; }}"
+            "padding:3px 8px; font-size:11px; font-weight:650; }"
         )
 
 

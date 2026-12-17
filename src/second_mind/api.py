@@ -14,6 +14,7 @@ from fastapi import APIRouter, FastAPI, File, HTTPException, Query, Request, Upl
 from fastapi.responses import JSONResponse
 
 from . import __version__
+from .attachment_api import register_media
 from .automation_api import register_api, rejected
 from .automation_rules import RuleError
 from .config import AppSettings
@@ -90,6 +91,10 @@ def create_app(container: Container | None = None) -> FastAPI:
     app.state.container = target
     app.add_exception_handler(RuleError,rejected)
 
+    @app.exception_handler(ValueError)
+    async def invalid_input(_:Request,exc:ValueError)->JSONResponse:
+        return JSONResponse(status_code=422,content={"detail":str(exc)[:250] if type(exc) is ValueError else "Недопустимые данные"})
+
     @app.exception_handler(LLMUnavailable)
     async def llm_unavailable(_: Request, exc: LLMUnavailable) -> JSONResponse:
         return JSONResponse(status_code=503, content={"detail": str(exc), "component": "llm"})
@@ -111,6 +116,7 @@ def create_app(container: Container | None = None) -> FastAPI:
     router = APIRouter(prefix="/api")
 
     register_api(router,target)
+    register_media(router,target)
 
     @router.get("/ping")
     async def ping() -> dict[str, Any]:
@@ -294,7 +300,8 @@ def create_app(container: Container | None = None) -> FastAPI:
             "model": target.settings.llm_model,
         }
         try:
-            result = await target.llm.warmup()
+            async with target.model_lock:
+                result = await target.llm.warmup()
         except Exception as exc:
             target.llm_warmup_status = {"status": "failed", "error": str(exc)}
             raise
@@ -303,7 +310,8 @@ def create_app(container: Container | None = None) -> FastAPI:
 
     @router.get("/embeddings/connection")
     async def embedding_connection() -> dict[str, Any]:
-        return await target.embedding_engine.check()
+        async with target.model_lock:
+            return await target.embedding_engine.check()
 
     @router.post("/chat", response_model=ChatResponse)
     async def chat(request: ChatRequest) -> ChatResponse:
@@ -313,6 +321,7 @@ def create_app(container: Container | None = None) -> FastAPI:
             transport=request.transport,
             user_id=request.user_id,
             images=request.images,
+            attachment_ids=request.attachment_ids, analysis_mode=request.analysis_mode,
             dry_run=request.dry_run,
         )
 
@@ -640,7 +649,8 @@ def create_app(container: Container | None = None) -> FastAPI:
     @router.post("/speech/load", status_code=202)
     async def speech_load() -> dict[str, Any]:
         try:
-            await target.speech.load()
+            async with target.model_lock:
+                await target.speech.load()
         except Exception as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         return target.speech.status()
@@ -869,6 +879,10 @@ def create_app(container: Container | None = None) -> FastAPI:
             for run_id in status["running"]
             if (run := await target.agent_engine.run_detail(run_id)) is not None
         ]
+        for key in list(target.attachments.active):
+            row=await target.attachments.get(key)
+            status["current_runs"].append({"conversation_id":row["conversation_id"],"id":"media-"+key,
+             "stage":f"Обработка · {row['done'] or 0} из {row['total'] or '…'}"})
         status["recent_runs"] = await target.agent_engine.list_runs(20)
         return status
 
@@ -885,6 +899,9 @@ def create_app(container: Container | None = None) -> FastAPI:
 
     @router.post("/agent-runs/{run_id}/cancel")
     async def cancel_agent_run(run_id: str) -> dict[str, Any]:
+        if run_id.startswith("media-") and (task:=target.attachments.active.get(run_id[6:])):
+            task.cancel()
+            return {"cancelled":True}
         if not target.chat.cancel(run_id):
             raise HTTPException(status_code=409, detail="Run is not active")
         return {"ok": True, "run_id": run_id}
@@ -1282,6 +1299,8 @@ def create_app(container: Container | None = None) -> FastAPI:
 
     @router.post("/storage/restore")
     async def storage_restore(value: StoragePathRequest) -> dict[str, Any]:
+        if target.attachments.active:
+            raise HTTPException(409,"Завершите обработку вложений перед восстановлением")
         await target.automations.stop()
         try:
             safety = await target.storage.restore(Path(value.path), confirmed=value.confirmed)

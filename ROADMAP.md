@@ -113,6 +113,16 @@
 - [x] Desktop notifications and durable Telegram Outbox handoff with quiet hours
 - [ ] Hardware-specific GPU admission controls and expanded live-provider test coverage
 
+## 0.8 — Multimodal Intelligence
+
+- [x] Local attachment storage, page checkpoints, Desktop and Telegram input
+- [x] Bundled Russian and English OCR, mixed PDFs, DOCX, XLSX and approximate table extraction
+- [x] Vision adapter with image challenge, serial inference, OCR fallback, text-based multimodal RAG
+- [x] Review, explicit promotion to knowledge, source links, file automations and MCP approvals
+- [ ] Live compatibility matrix for Qwen3-VL quants, GPT-OSS and Nomic on 8 GiB GPUs
+- [ ] Reading order in complex layouts and handwritten text benchmarks
+- [ ] Fine-grained GPU model residency controls when instance ownership can be established
+
 ## 1.0
 
 - [ ] Full accessibility audit and additional localizations

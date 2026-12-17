@@ -1,16 +1,15 @@
 from __future__ import annotations
 
-import base64
 import ctypes
 import html
 import json
 import math
-import mimetypes
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from collections.abc import Callable
@@ -45,6 +44,7 @@ from PySide6.QtGui import (
     QIcon,
     QKeyEvent,
     QPen,
+    QPixmap,
     QTextOption,
 )
 from PySide6.QtWidgets import (
@@ -97,6 +97,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import __version__
+from .attachment_ui import MODES, Center, VisionSettings, combo
 from .config import ConfigManager
 from .ui_theme import (
     DARK,
@@ -683,6 +684,10 @@ class DashboardPage(BasePage):
 
 
 class AutoHeightTextBrowser(QTextBrowser):
+    def loadResource(self,kind,url):
+        # Markdown must not read local files or fetch remote images.
+        return None
+
     def __init__(self) -> None:
         super().__init__()
         self.document().documentLayout().documentSizeChanged.connect(
@@ -741,6 +746,7 @@ class MessageBubble(QFrame):
         top.addWidget(copy)
         browser = AutoHeightTextBrowser()
         browser.setOpenExternalLinks(False)
+        browser.setOpenLinks(False)
         option = browser.document().defaultTextOption()
         option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
         browser.document().setDefaultTextOption(option)
@@ -760,6 +766,17 @@ class MessageBubble(QFrame):
 
 class ComposerEdit(QPlainTextEdit):
     submit = Signal()
+    pasted=Signal(object)
+    def canInsertFromMimeData(self,data):
+        return data.hasImage() or data.hasUrls() or super().canInsertFromMimeData(data)
+    def insertFromMimeData(self,data):
+        if data.hasUrls() and any(url.isLocalFile() for url in data.urls()):
+            self.pasted.emit([Path(url.toLocalFile()) for url in data.urls() if url.isLocalFile()])
+        elif data.hasImage():
+            self.pasted.emit(data.imageData())
+        else:
+            super().insertFromMimeData(data)
+
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
         if (
@@ -817,13 +834,20 @@ class ChatPage(BasePage):
         composer = QWidget()
         composer_layout = QVBoxLayout(composer)
         composer_layout.setContentsMargins(14, 12, 14, 14)
-        self.attachments = QLabel("")
+        self.clipboard_folder=tempfile.TemporaryDirectory(prefix="second-mind-clipboard-")
+        self.attachments = QListWidget()
+        self.attachments.setMaximumHeight(90)
+        self.attachments.setIconSize(QSize(55,40))
+        self.attachments.itemDoubleClicked.connect(self.remove_file)
         self.attachments.setProperty("role", "muted")
         self.attachments.hide()
         self.input = ComposerEdit()
         self.input.setPlaceholderText("Напишите сообщение…  Ctrl+Enter — отправить")
         self.input.setMaximumHeight(110)
         self.input.submit.connect(self.submit)
+        self.input.pasted.connect(self.add_files)
+        self.setAcceptDrops(True)
+        self.mode=combo({None:"Из настроек",**MODES})
         actions = QHBoxLayout()
         attach = QToolButton()
         attach.setProperty("kind", "ghost")
@@ -840,6 +864,7 @@ class ChatPage(BasePage):
         self.send.setIcon(svg_icon("send", "#ffffff"))
         self.send.clicked.connect(self.submit)
         actions.addWidget(attach)
+        actions.addWidget(self.mode)
         actions.addWidget(self.stage)
         actions.addWidget(self.cancel_request)
         actions.addStretch()
@@ -911,6 +936,7 @@ class ChatPage(BasePage):
         if self.welcome is not None:
             welcome = self.welcome
             self.welcome = None
+            welcome.hide()
             self.messages.removeWidget(welcome)
             welcome.deleteLater()
         row = QWidget()
@@ -949,10 +975,47 @@ class ChatPage(BasePage):
             return [cls.redact_trace_value(item) for item in value]
         return value
 
+    def add_media_summary(self,result):
+        trace=result.get("trace",[])
+        media=[row for row in trace if row["stage"]=="attachment"]
+        sources=[s for s in result.get("sources",[]) if (s.get("provenance") or {}).get("attachment")]
+        if not media and not sources:
+            return
+        card=Card(padding=14)
+        title=QLabel("Обработка вложения" if media else "Найденные источники")
+        title.setObjectName("sectionTitle")
+        card.body.addWidget(title)
+        def source(name,key):
+            card.body.addWidget(self.button(name,"attachment",lambda _=False:Center(self,key).exec(),kind="ghost"))
+        def metric(name,duration):
+            line=QHBoxLayout()
+            line.addWidget(QLabel("✓   "+name))
+            line.addStretch()
+            line.addWidget(QLabel(f"{duration/1000:.2f} с".replace(".",",")))
+            card.body.addLayout(line)
+        for row in media:
+            d=row["details"]
+            if d.get("id"):
+                source(row["message"]+"   ·   Открыть",d["id"])
+            for name,caption in [("cache_ms","Из кэша"),("render_ms","Подготовка PDF"),("prepare_ms","Подготовка изображения"),("ocr_ms","OCR · Tesseract"),("vision_load_ms","Загрузка Vision"),("vision_test_ms","Контроль Vision"),("vision_ms","Vision"),("whisper_ms","Whisper")]:
+                if name in d:
+                    metric(caption,d[name])
+        for row in trace:
+            d=row.get("details",{})
+            if row["stage"] in ("context_ready","tool_completed") and "duration_ms" in d:
+                metric(row["message"],d["duration_ms"])
+            if row["stage"]=="retrieval" and "search_ms" in d:
+                metric("Поиск по памяти",d["search_ms"])
+            if row["stage"]=="llm_completed" and "inference_ms" in d:
+                metric("Анализ · "+str(d.get("model","LLM")),d["inference_ms"])
+        for s in sources:
+            source(f"{s['source']} · стр. {s.get('page_number',1)}",s["provenance"]["attachment"])
+        self.messages.insertWidget(self.messages.count()-1,card)
+
     def add_execution_summary(self, result: dict[str, Any]) -> None:
         trace = result.get("trace") or []
         events = result.get("tool_events") or []
-        if not trace and not events:
+        if not events and (not trace or all(t.get("stage")=="attachment" for t in trace)):
             return
         card = QFrame()
         card.setObjectName("subtleCard")
@@ -1104,19 +1167,51 @@ class ChatPage(BasePage):
             lambda _value: (self.new_conversation(), self.refresh()),
         )
 
+    def dragEnterEvent(self,event):
+        if event.mimeData().hasUrls() or event.mimeData().hasImage():
+            event.acceptProposedAction()
+
+    def dropEvent(self,event):
+        self.input.insertFromMimeData(event.mimeData())
+        event.acceptProposedAction()
+
     def attach_files(self) -> None:
         paths, _ = QFileDialog.getOpenFileNames(
             self,
             "Прикрепить файлы",
             "",
-            "Поддерживаемые файлы (*.png *.jpg *.jpeg *.webp *.txt *.md *.csv *.json *.pdf *.docx)",
+            "Поддерживаемые файлы (*.png *.jpg *.jpeg *.webp *.bmp *.tiff *.tif *.txt *.md *.csv *.json *.pdf *.docx *.xlsx *.yaml *.yml *.conf *.ini *.toml *.log *.ogg *.flac *.mp3 *.wav *.m4a)",
         )
         if paths:
-            self.files = [Path(path) for path in paths[:8]]
-            self.attachments.setText(
-                "Прикреплено: " + ", ".join(path.name for path in self.files)
-            )
-            self.attachments.show()
+            self.add_files([Path(p) for p in paths])
+
+    def add_files(self,files):
+        if not isinstance(files,list):
+            path=Path(self.clipboard_folder.name)/("clipboard-"+uuid.uuid4().hex[:8]+".png")
+            if not files.save(str(path),"PNG"):
+                return
+            files=[path]
+        for path in files:
+            if len(self.files)>=8 or not path.is_file() or path.stat().st_size>25*1024**2:
+                self.stage.setText("До 8 файлов по 25 МиБ")
+                continue
+            self.files.append(path)
+            item=QListWidgetItem(path.name+"  ·  "+format_bytes(path.stat().st_size)+"    ×  Дважды нажмите, чтобы убрать")
+            if path.suffix.lower() in {".jpg",".jpeg",".png",".webp",".bmp"}:
+                from PySide6.QtGui import QImageReader
+                reader=QImageReader(str(path))
+                size=reader.size()
+                if size.isValid() and size.width()*size.height()<=32000000:
+                    reader.setScaledSize(size.scaled(55,40,Qt.AspectRatioMode.KeepAspectRatio))
+                    item.setIcon(QIcon(QPixmap.fromImage(reader.read())))
+            self.attachments.addItem(item)
+        self.attachments.setVisible(bool(self.files))
+
+    def remove_file(self,item):
+        index=self.attachments.row(item)
+        self.files.pop(index)
+        self.attachments.takeItem(index)
+        self.attachments.setVisible(bool(self.files))
 
     def submit(self) -> None:
         text = self.input.toPlainText().strip()
@@ -1127,6 +1222,8 @@ class ChatPage(BasePage):
         self.input.clear()
         files = list(self.files)
         self.files.clear()
+        self.attachments.clear()
+        mode=self.mode.currentData()
         self.attachments.hide()
         self.send.setEnabled(False)
         self.cancel_request.setEnabled(False)
@@ -1139,21 +1236,13 @@ class ChatPage(BasePage):
         self.progress_timer.start()
 
         def operation() -> dict[str, Any]:
-            images: list[str] = []
+            keys=[]
             for path in files:
-                media_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
-                data = path.read_bytes()
-                if media_type.startswith("image/"):
-                    images.append(
-                        f"data:{media_type};base64,{base64.b64encode(data).decode('ascii')}"
-                    )
-                else:
-                    self.client.request(
-                        "POST",
-                        "/documents",
-                        files={"file": (path.name, data, media_type)},
-                        timeout=180,
-                    )
+                row=self.client.request("POST","/attachments?conversation="+conversation_id,
+                   files={"file":(path.name,path.read_bytes())},timeout=180)
+                keys.append(row["id"])
+                if path.parent==Path(self.clipboard_folder.name):
+                    path.unlink(missing_ok=True)
             return self.client.request(
                 "POST",
                 "/chat",
@@ -1161,7 +1250,7 @@ class ChatPage(BasePage):
                     "text": prompt,
                     "conversation_id": conversation_id,
                     "transport": "desktop",
-                    "images": images,
+                    "attachment_ids": keys, "analysis_mode":mode,
                 },
                 timeout=600,
             )
@@ -1171,6 +1260,7 @@ class ChatPage(BasePage):
     def received(self, result: dict[str, Any]) -> None:
         self.progress_timer.stop()
         self.conversation_id = result["conversation_id"]
+        self.add_media_summary(result)
         self.add_message("assistant", result["text"])
         self.add_execution_summary(result)
         self.stage.setText("Готово")
@@ -3145,16 +3235,17 @@ class DocumentsPage(RecordsPage):
             ],
             "documents",
             "Документов пока нет",
-            "Добавьте TXT, Markdown, CSV, JSON, PDF или DOCX.",
+            "Добавьте документ или откройте центр вложений.",
             can_edit=False,
         )
+        self.actions.addWidget(self.button("Вложения","attachment",lambda: Center(self).exec()))
 
     def create_record(self) -> None:
         paths, _ = QFileDialog.getOpenFileNames(
             self,
             "Добавить документы",
             "",
-            "Документы (*.txt *.md *.csv *.json *.pdf *.docx)",
+            "Документы (*.txt *.md *.csv *.json *.pdf *.docx *.xlsx *.png *.jpg *.jpeg *.webp *.yaml *.log)",
         )
         if not paths:
             return
@@ -5164,6 +5255,7 @@ class SettingsPage(BasePage):
         card.body.addWidget(self.model_status)
         layout.addWidget(card)
         layout.addStretch()
+        layout.insertWidget(1,self.button("Vision, OCR и ресурсы","attachment",lambda: VisionSettings(self).exec()))
         self.tabs.addTab(page, "Модели ИИ")
 
     def _build_telegram(self) -> None:
@@ -6268,6 +6360,8 @@ class MainWindow(QMainWindow):
         self.dashboard = DashboardPage(client, theme)
         self.updates_page = UpdatesPage(client, theme)
         self.pages = self._create_pages()
+        models_page=self.pages["models"]
+        models_page.actions.addWidget(models_page.button("Vision, OCR и ресурсы","attachment",lambda:VisionSettings(models_page).exec()))
         for page in self.pages.values():
             self.stack.addWidget(page)
         self.sidebar.page_requested.connect(self.open_page)

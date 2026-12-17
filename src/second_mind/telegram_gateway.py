@@ -30,7 +30,7 @@ from aiogram.types import BotCommand, Message
 
 from .config import AppSettings, SecretStore
 from .repositories import InboxRepository, TelegramOutboxRepository
-from .services import ChatService, DocumentService, SpeechService, image_data_url
+from .services import ChatService, DocumentService, SpeechService
 from .telegram_formatting import format_telegram_message
 
 MAX_DELIVERY_ATTEMPTS = 8
@@ -380,6 +380,8 @@ class TelegramGateway:
         remote = await self._network_operation(
             f"{kind}.metadata", lambda: bot.get_file(file_id, request_timeout=30)
         )
+        if (remote.file_size or 0)>25*1024**2:
+            raise ValueError("Файл больше 25 МиБ")
         if not remote.file_path:
             raise RuntimeError("Telegram returned no file path")
         logger.info(
@@ -404,17 +406,20 @@ class TelegramGateway:
             return
         assert message.from_user is not None
         external_id = f"{message.chat.id}:{message.message_id}"
+        if message.media_group_id:
+            external_id=f"{message.chat.id}:album:{message.media_group_id}"
         item, created = await self.inbox.enqueue(
             "telegram",
             external_id,
             str(message.from_user.id),
             {
                 "chat_id": message.chat.id,
+                "message_id":message.message_id,"group":message.media_group_id,
                 "text": message.text or message.caption,
                 "has_voice": message.voice is not None,
                 "has_photo": bool(message.photo),
                 "has_document": message.document is not None,
-                "voice_file_id": message.voice.file_id if message.voice else None,
+                "voice_file_id": message.voice.file_id if message.voice else message.audio.file_id if message.audio else None,
                 "photo_file_id": message.photo[-1].file_id if message.photo else None,
                 "document_file_id": message.document.file_id if message.document else None,
                 "document_file_name": message.document.file_name if message.document else None,
@@ -425,6 +430,8 @@ class TelegramGateway:
         # processing failure. This prevents duplicate mutations.
         if not created:
             return
+        if message.media_group_id:
+            await asyncio.sleep(1.55)
         claimed = await self.inbox.claim_processing(item["id"])
         if claimed:
             await self._process_incoming(claimed)
@@ -454,7 +461,8 @@ class TelegramGateway:
                     await self._queue_response(item_id, chat_id, user_id, system_answer)
                     return
             typing_task = asyncio.create_task(self._typing(chat_id))
-            images: list[str] = []
+            attachment_ids=[]
+            conversation_id = await self.outbox.conversation_id(str(chat_id))
             with tempfile.TemporaryDirectory(prefix="second-mind-") as temp_dir:
                 temp_path = Path(temp_dir)
                 if payload.get("voice_file_id"):
@@ -474,35 +482,22 @@ class TelegramGateway:
                         item_id,
                         transcription.get("language"),
                     )
-                if payload.get("photo_file_id"):
-                    stage = "download"
-                    await self.inbox.mark_processing_stage(item_id, "processing", stage)
-                    photo_path = temp_path / "photo.jpg"
-                    await self._download_attachment(
-                        str(payload["photo_file_id"]), photo_path, "photo"
-                    )
-                    stage = "prepare"
-                    await self.inbox.mark_processing_stage(item_id, "processing", stage)
-                    images.append(image_data_url(photo_path, "image/jpeg"))
-                    text = text or "Опиши и проанализируй это изображение."
-                if payload.get("document_file_id"):
-                    stage = "download"
-                    await self.inbox.mark_processing_stage(item_id, "processing", stage)
-                    document_path = temp_path / (
-                        str(payload.get("document_file_name") or "document")
-                    )
-                    await self._download_attachment(
-                        str(payload["document_file_id"]), document_path, "document"
-                    )
-                    stage = "inference"
-                    await self.inbox.mark_processing_stage(item_id, "processing", stage)
-                    indexed = await self.documents.ingest_bytes(
-                        document_path.name,
-                        document_path.read_bytes(),
-                        payload.get("document_mime_type"),
-                        source="telegram",
-                    )
-                    text = text or f"Документ {indexed['filename']} сохранён и проиндексирован."
+                parts=payload.get("album") or [payload]
+                if len(parts)>self.settings.multimodal.max_images:
+                    raise ValueError("Превышено ограничение количества вложений")
+                for i,part in enumerate(sorted(parts,key=lambda p:p.get("message_id",0))):
+                    file_id=part.get("photo_file_id") or part.get("document_file_id")
+                    if not file_id:
+                        continue
+                    stage="download"
+                    await self.inbox.mark_processing_stage(item_id,"processing",stage)
+                    path=temp_path/f"file-{i}"
+                    await self._download_attachment(str(file_id),path,"photo" if part.get("photo_file_id") else "document")
+                    name=part.get("document_file_name") or f"photo-{i+1}.jpg"
+                    receipt=await self.chat.attachments.receive(name,path.read_bytes(),"telegram",
+                         f"{chat_id}:{part.get('message_id',item['external_id'])}",conversation_id)
+                    attachment_ids.append(receipt["id"])
+                    text=text or "Проанализируй вложения. Укажи видимые данные и неопределённости."
             stage = "inference"
             await self.inbox.mark_processing_stage(item_id, "processing", stage)
             if not text:
@@ -514,7 +509,7 @@ class TelegramGateway:
                     conversation_id=conversation_id,
                     transport="telegram",
                     user_id=str(user_id),
-                    images=images,
+                    attachment_ids=attachment_ids,
                     external_id=str(item["external_id"]),
                 )
                 answer = result.text

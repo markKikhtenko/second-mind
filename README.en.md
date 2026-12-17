@@ -4,6 +4,12 @@ Second Mind is a local-first personal AI assistant for Windows. It combines an i
 
 [Русская документация](README.md) · [Architecture](docs/architecture.md) · [Storage](docs/storage.md) · [Roadmap](ROADMAP.md) · [Security](SECURITY.md)
 
+## Version 0.8.0
+
+Paste or drop files into Assistant. The Windows installer includes Russian and English Tesseract OCR, PDFium and XLSX support. Use Settings → AI models to select and visually test an optional local VLM. Chat uploads stay temporary by default. Review original evidence in Documents → Attachments before adding it to the knowledge base.
+
+[User guide](docs/vision-ocr.md) · [Architecture](docs/multimodal-engine.md) · [Test coverage](docs/testing/v0.8.0.md)
+
 ## Version 0.7.0
 
 Schedule briefings, reminders, local checks and public-source monitoring in Automation Center. Review permissions before activation. Basic checks run without inference. The PC must be awake with Core running. Telegram uses the durable Outbox. See the [automation guide](docs/automations.md) and [execution model](docs/proactive-engine.md) in Russian.
@@ -62,7 +68,7 @@ Version 0.6.0 adds Integration Center, secure desktop OAuth, Google Calendar, an
 
 ## Windows installation
 
-Download `Second-Mind-Setup-0.7.0.exe` from [GitHub Releases](https://github.com/markKikhtenko/second-mind/releases). Python is not required. Setup bundles Core, Desktop, inbound/outbound MCP support, the Skill library, the detached updater and all HTTP, TLS and SOCKS runtime dependencies. Existing shortcuts and autostart state are left untouched during an update.
+Download `Second-Mind-Setup-0.8.0.exe` from [GitHub Releases](https://github.com/markKikhtenko/second-mind/releases). Python is not required. Setup bundles Core, Desktop, inbound/outbound MCP support, the Skill library, the detached updater and all HTTP, TLS and SOCKS runtime dependencies. Existing shortcuts and autostart state are left untouched during an update.
 
 Program files are installed per user. Data remains under `%LOCALAPPDATA%\Second Mind\Second Mind`, so normal reinstall and uninstall preserve the database, attachments and settings.
 
@@ -77,7 +83,7 @@ second-mind-desktop
 
 Bionic/LM Studio should listen on a loopback address such as `http://127.0.0.1:1235`. Select the main LLM and embedding model independently in Settings. The desktop starts Core as a detached process; closing the window keeps Core and Telegram available.
 
-All knowledge, source documents and vectors remain local. Scanned PDFs and images require a separately installed OCR component and are reported as unsupported when no such component is present. See [Memory Engine](docs/memory-engine.md) for the data model and retrieval pipeline.
+All knowledge, source documents and vectors remain local. Scanned PDF pages use bundled OCR. Check uncertain numbers against the original. See [Memory Engine](docs/memory-engine.md) for the data model and retrieval pipeline.
 
 Run `ruff check .` and `pytest --cov=second_mind`. Build Windows artifacts with `packaging\build.ps1`. The release workflow additionally validates a clean installation, a real detached-updater transaction and an upgrade from the previous stable release while preserving data and settings.
 

@@ -69,6 +69,7 @@ class StorageManager:
         "document_entities",
         "task_entities",
         "document_chunks",
+        "attachments","attachment_links","document_pages","attachment_analysis","model_capabilities",
         "consolidation_suggestions",
         "memory_consolidation_runs",
         "automations",
@@ -373,7 +374,9 @@ class StorageManager:
             "data": {},
         }
         for table in self.TABLES:
-            rows = await self.db.fetch_all(f"SELECT * FROM {table}")
+            # Binary previews and untrusted raw OCR are available only in the full backup.
+            fields="run,number,engine" if table=="document_pages" else "*"
+            rows = await self.db.fetch_all(f"SELECT {fields} FROM {table}")
             payload["data"][table] = self._sanitize_export(rows)
         destination = destination.expanduser().resolve()
         if destination.suffix.casefold() != ".json":

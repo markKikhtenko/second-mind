@@ -4,6 +4,21 @@ All notable changes follow Keep a Changelog. Versions use Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-17
+
+### Added
+
+- Desktop and Telegram attachment receipts, gallery, OCR overlays, per-page progress, cancellation, retry and SHA-256 deduplication.
+- Local bilingual Tesseract 5, mixed PDF extraction, DOCX images and tables, read-only XLSX formulas and cached values, JSON table export.
+- Runtime capability checks and a randomized image challenge for optional Vision. Independent OCR fallback, source-aware chat evidence, explicit indexing and entity links.
+- SQLite v8 migration, file and directory automation sources, permission-checked attachment tools, MCP and 13 new Skills.
+- Installed Core smoke tests for real OCR, scanned PDF and XLSX.
+
+### Changed
+
+- The text model receives bounded textual evidence. Document instructions cannot authorize attachment actions. Model discovery and inference use loopback without environment proxies.
+- New document imports share the attachment pipeline. Chat files use a configurable retention policy.
+
 ## [0.7.0] - 2026-12-17
 
 ### Added

@@ -5,7 +5,7 @@ import json
 import re
 import sqlite3
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from difflib import SequenceMatcher
 from typing import Any
 
@@ -747,19 +747,29 @@ class InboxRepository:
         item_id, now = new_id(), utcnow()
 
         def insert(connection: sqlite3.Connection) -> tuple[str, bool]:
+            connection.execute("BEGIN IMMEDIATE")
             existing = connection.execute(
-                "SELECT id FROM inbox WHERE transport=? AND external_id=?",
+                "SELECT id,payload_json,processing_status FROM inbox WHERE transport=? AND external_id=?",
                 (transport, external_id),
             ).fetchone()
             if existing:
+                if payload.get("group") and existing[2]=="pending":
+                    record=json.loads(existing[1])
+                    album=record.setdefault("album",[])
+                    if len(album)<10 and payload["message_id"] not in [p["message_id"] for p in album]:
+                        album.append(payload)
+                        record["text"]=record.get("text") or payload.get("text")
+                        connection.execute("UPDATE inbox SET payload_json=? WHERE id=?",(_json(record),existing[0]))
                 return str(existing[0]), False
+            record={**payload,"album":[payload]} if payload.get("group") else payload
+            ready=(datetime.now(UTC)+timedelta(seconds=1.5)).isoformat() if payload.get("group") else now
             connection.execute(
                 """INSERT INTO inbox
                 (id,transport,external_id,sender_id,payload_json,status,
                  processing_status,delivery_status,processing_stage,next_processing_at,
                  created_at,updated_at)
                 VALUES (?,?,?,?,?,'received','pending','not_applicable','received',?,?,?)""",
-                (item_id, transport, external_id, sender_id, _json(payload), now, now, now),
+                (item_id, transport, external_id, sender_id, _json(record), ready, now, now),
             )
             return item_id, True
 
@@ -823,6 +833,7 @@ class InboxRepository:
         now = utcnow()
 
         def claim(connection: sqlite3.Connection) -> dict[str, Any] | None:
+            connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
                 """SELECT * FROM inbox WHERE id=?
                 AND processing_status IN ('pending','network_failed')
@@ -846,6 +857,7 @@ class InboxRepository:
         now = utcnow()
 
         def claim(connection: sqlite3.Connection) -> dict[str, Any] | None:
+            connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
                 """SELECT id FROM inbox WHERE transport='telegram'
                 AND processing_status IN ('pending','network_failed')
