@@ -356,3 +356,91 @@ def test_worker_loses_core(disconnect):
     pipe = ClosedChannel()
     worker(pipe, b"data", "text", MultimodalSettings(), True, 0, None)
     assert pipe.closed
+
+
+async def test_ocr_rejects_damaged_language_data(container, tmp_path, monkeypatch):
+    await container.db.initialize()
+    manager = container.attachments
+    data = dump(sample())
+    receipt = await manager.receive("sample.png", data)
+    monkeypatch.setattr("second_mind.perception.DATA", tmp_path)
+    for language in ("rus", "eng"):
+        (tmp_path / f"{language}.traineddata").write_bytes(b"damaged")
+    with pytest.raises(ValueError, match="целостность"):
+        await manager.process(receipt["id"], mode="ocr")
+    assert await manager.original(receipt) == data
+    assert not manager.active
+    monkeypatch.undo()
+    assert (await manager.process(receipt["id"], mode="ocr"))["status"] == "analyzed"
+
+
+@pytest.mark.parametrize("kind", ["document", "photo"])
+async def test_telegram_attachment_evidence(container, monkeypatch, kind):
+    from aiogram.types import Document as TelegramDocument
+
+    await container.agent_engine.initialize()
+    container.settings.telegram_allowed_user_ids = [42]
+    container.settings.embedding_model = None
+    gateway = container.telegram
+    observed = []
+    opt = container.settings.multimodal
+    if kind == "document":
+        opt.retention = "knowledge"
+        data = pdf(["scan"])
+        material = dict(
+            document=TelegramDocument(
+                file_id="doc",
+                file_unique_id="doc",
+                file_name="scan.pdf",
+                mime_type="application/pdf",
+            )
+        )
+    else:
+        opt.vision_model = "test-vlm"
+        data = dump(sample(), "JPEG")
+        material = dict(
+            photo=[PhotoSize(file_id="photo", file_unique_id="photo", width=1080, height=180)]
+        )
+        colors = ["blue", "black", "yellow", "red"]
+        monkeypatch.setattr("second_mind.vision.challenge", lambda: (b"probe", colors))
+        outputs = iter([" ".join(colors), "router interface"])
+
+        def respond(request):
+            if request.method == "GET":
+                model = dict(key="test-vlm", type="vlm", status="loaded")
+                return httpx.Response(200, json={"models": [model]})
+            query = json.loads(request.content)
+            assert query["model"] == opt.vision_model and "tools" not in query
+            return httpx.Response(200, json={"choices": [{"message": {"content": next(outputs)}}]})
+
+        container.llm.transport = httpx.MockTransport(respond)
+
+    async def download(file_id, destination, media_type):
+        assert media_type == kind
+        destination.write_bytes(data)
+
+    async def complete(messages, tools):
+        observed.append(messages[-2]["content"])
+        return {"content": "Проверено"}
+
+    monkeypatch.setattr(gateway, "_download_attachment", download)
+    container.llm.complete = complete
+    incoming = Message(
+        message_id=43,
+        date=datetime.now(UTC),
+        chat=Chat(id=42, type="private"),
+        from_user=User(id=42, is_bot=False, first_name="test"),
+        caption="Что видно на снимке?",
+        **material,
+    )
+    await gateway._handle_message(incoming)
+    await gateway._handle_message(incoming)
+    assert len(observed) == 1 and "192.168.1.1" in observed[0]
+    assert len(await container.telegram_outbox.list()) == 1
+    (receipt,) = await container.attachments.listing()
+    if kind == "photo":
+        assert "router interface" in observed[0]
+        assert not await container.documents.list()
+    else:
+        result = await container.memory_engine.retrieve("timeout", conversation_id="desktop")
+        assert result["sources"][0]["provenance"]["attachment"] == receipt["id"]
