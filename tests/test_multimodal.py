@@ -338,3 +338,21 @@ async def test_local_automation(container, tmp_path):
     assert (await e.history(job["id"]))[0]["status"] == "completed"
     assert len(await container.documents.list()) == 1
     assert "MCU" in (await e.notifications.recent())[0]["body"]
+
+
+@pytest.mark.parametrize("disconnect", [BrokenPipeError, EOFError, OSError])
+def test_worker_loses_core(disconnect):
+    from second_mind.perception import worker
+
+    class ClosedChannel:
+        closed = False
+
+        def send(self, value):
+            raise disconnect()
+
+        def close(self):
+            self.closed = True
+
+    pipe = ClosedChannel()
+    worker(pipe, b"data", "text", MultimodalSettings(), True, 0, None)
+    assert pipe.closed

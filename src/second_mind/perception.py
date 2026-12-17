@@ -10,6 +10,7 @@ import math
 import re
 import time
 import zipfile
+from contextlib import suppress
 from pathlib import Path, PurePosixPath
 
 from PIL import Image, ImageFilter, ImageOps
@@ -443,11 +444,16 @@ def worker(pipe, data, kind, options, ocr, skip, region):
             if not pipe.recv():
                 return
         pipe.send(None)
+    except (BrokenPipeError, ConnectionResetError, EOFError):
+        # The previous Core no longer owns this job. The next instance resumes
+        # from committed pages, so there is no peer left to receive an error.
+        return
     except Exception as exc:
-        pipe.send(
-            str(exc)[:160]
-            if type(exc) is ValueError and re.fullmatch(r"[А-Яа-яёЁA-Za-z0-9 .]+", str(exc))
-            else "Ошибка декодирования: " + type(exc).__name__
-        )
+        with suppress(OSError, EOFError):
+            pipe.send(
+                str(exc)[:160]
+                if type(exc) is ValueError and re.fullmatch(r"[А-Яа-яёЁA-Za-z0-9 .]+", str(exc))
+                else "Ошибка декодирования: " + type(exc).__name__
+            )
     finally:
         pipe.close()

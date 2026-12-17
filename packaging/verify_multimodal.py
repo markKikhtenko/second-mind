@@ -44,7 +44,7 @@ def verify(url):
                     raise RuntimeError(response.text)
                 row = client.get(path).raise_for_status().json()
                 text = row["page"]["content"]
-                print(fmt, text, row["timings"])
+                print(fmt, ascii(text), row["timings"])
                 if fmt != "XLSX":
                     assert "Ошибка" in text and "MCU" in text and "192.168.1.1" in text
                     assert row["page"]["details"]["version"].startswith("tesseract 5.")
