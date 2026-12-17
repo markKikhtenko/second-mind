@@ -306,6 +306,7 @@ def test_allowlist_also_requires_a_private_chat(container) -> None:
 
 @pytest.mark.asyncio
 async def test_delivery_uses_persisted_chunks_without_reprocessing(container) -> None:
+    container.settings.telegram_allowed_user_ids = [42]
     await container.db.initialize()
     incoming, _ = await container.inbox.enqueue(
         "telegram", "42:99", "42", {"text": "request"}

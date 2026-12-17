@@ -323,6 +323,7 @@ async def test_local_automation(container, tmp_path):
     folder.mkdir()
     (folder / "scan.png").write_bytes(dump(sample()))
     e = container.automations
+    e.clock = lambda: datetime(2026, 12, 17, 10, tzinfo=UTC)
     await e.configure(Options(cpu_limit=100, ram_limit=100))
     c = Automation(
         name="Scan",

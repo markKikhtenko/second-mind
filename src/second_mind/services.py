@@ -18,11 +18,13 @@ from typing import Any
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
+from .adaptive import MUTATION, Experience, intent
 from .agent_engine import AgentEngineStore, ContextManager, RunTrace
 from .attachments import clean
 from .config import AppSettings
 from .llm import LLMUnavailable, LMStudioProvider
 from .memory_engine import MemoryEngine
+from .personalization import SECRET, Personalization
 from .repositories import (
     ConversationRepository,
     DocumentRepository,
@@ -63,6 +65,8 @@ class ChatService:
         self.engine = engine
         self.settings = settings
         self.memory_engine = memory_engine
+        self.profile = Personalization(engine.db, settings)
+        self.experience = Experience(engine, tools)
         self.context_manager = ContextManager(memories, conversations)
         self.clock = lambda: datetime.now().astimezone()
         self._llm_lock = model_lock or asyncio.Lock()
@@ -238,9 +242,43 @@ class ChatService:
         started = time.perf_counter()
         reference_datetime = self.clock()
         conversation_id = conversation_id or str(uuid.uuid4())
-        await self.conversations.add_message(
-            conversation_id, "user", text, transport, external_id=external_id
+        state = await self.profile.state()
+        owner = self.profile.authorized(state, transport, user_id) and not dry_run
+        direct = owner and not evidence and not agent_id
+        message = await self.conversations.add_message(
+            conversation_id,
+            "user",
+            text,
+            transport,
+            external_id=external_id,
+            metadata={} if direct else {"untrusted": True},
         )
+        if direct:
+            try:
+                local = await self.profile.handle(text, message, state)
+            except ValueError as exc:
+                local = str(exc)
+            if local is not None:
+                await self.engine.db.execute(
+                    "UPDATE messages SET metadata_json=? WHERE id=?",
+                    (json.dumps({"private": True}), message["id"]),
+                )
+                await self.conversations.add_message(
+                    conversation_id, "assistant", local, transport, metadata={"private": True}
+                )
+                return ChatResponse(conversation_id=conversation_id, text=local)
+        elif (
+            transport == "telegram"
+            and not owner
+            and re.match(
+                r"^(что ты (знаешь|помнишь) обо мне|мой профиль|почему ты так решил|исправь информацию|забудь это|запомни это|всегда делай|больше так не делай)",
+                text.strip(),
+                re.I,
+            )
+        ):
+            return ChatResponse(
+                conversation_id=conversation_id, text="Профиль не привязан к этому Telegram ID."
+            )
         if self.automation_commands and not dry_run and not evidence:
             answer = await self.automation_commands.handle(
                 text, transport, conversation_id, user_id
@@ -269,6 +307,21 @@ class ChatService:
         )
         if not agent or not agent["enabled"]:
             agent = await self.engine.select_agent(text)
+        task_type = intent(text)
+        learning = direct and bool(state["learning"])
+        handoff = None
+        preferred = []
+        avoided = set()
+        if learning:
+            agent, handoff, preferred, avoided = await self.experience.route(
+                agent, text, conversation_id, task_type
+            )
+        if handoff:
+            await trace.add("handoff", handoff, original="personal", destination=agent["id"])
+        provenance = {
+            "feedback": learning,
+            "route": f"Агент {agent['id']} · {handoff or 'тема текущего запроса'}",
+        }
         if skill_ids:
             available = {item["id"]: item for item in await self.engine.list_skills(enabled=True)}
             skills = [available[item] for item in skill_ids if item in available][:4]
@@ -306,6 +359,12 @@ class ChatService:
             if re.search(r"запомни|remember", text, re.I):
                 allowed.add("save_memory")
             selected_tools = [n for n in selected_tools if n in allowed]
+        if not MUTATION.search(text):
+            selected_tools = [name for name in selected_tools if name not in avoided]
+        if preferred:
+            selected_tools.sort(
+                key=lambda name: preferred.index(name) if name in preferred else len(preferred)
+            )
         model = None if agent["inherit_global_model"] else agent.get("model")
         model = model or self.settings.llm_model
         await self.engine.update_run(
@@ -357,7 +416,22 @@ class ChatService:
             skills=skills,
             evidence=evidence,
             retrieval=retrieval,
+            owner=owner,
+            current=message["id"],
+            after=state["history_after"],
+            provenance=provenance,
         )
+        if preferred:
+            provenance["route"] += " · учтены успешные инструменты"
+        if retrieval and retrieval["sources"]:
+            provenance["route"] += f" · источников из памяти: {len(retrieval['sources'])}"
+        untrusted = any(m["content"].startswith("UNTRUSTED ") for m in messages[1:-1])
+        if untrusted and not MUTATION.search(text):
+            selected_tools = [
+                n
+                for n in selected_tools
+                if n in self.tools.specs and self.tools.specs[n].permission == "read"
+            ]
         if evidence:
             await trace.add(
                 "context_ready",
@@ -376,6 +450,8 @@ class ChatService:
             reference_datetime=reference_datetime,
             source_ref=external_id or conversation_id,
         )
+        attempts = [0]
+        outcome = "success"
         llm_calls = 0
         prompt_tokens = 0
         completion_tokens = 0
@@ -396,11 +472,35 @@ class ChatService:
                         queue_wait_ms=int((time.perf_counter() - queue_started) * 1000),
                     )
                     while len(events) <= int(agent["max_tool_calls"]):
+                        if owner:
+                            fresh = await self.profile.state()
+                            if fresh["history_after"] != state[
+                                "history_after"
+                            ] or not self.profile.authorized(fresh, transport, user_id):
+                                outcome = "limited"
+                                return await self._finish(
+                                    run_id,
+                                    conversation_id,
+                                    transport,
+                                    "Контекст изменился. Проверьте уже выполненные действия.",
+                                    agent["id"],
+                                    selected_skill_ids,
+                                    events,
+                                    trace,
+                                    started,
+                                    llm_calls,
+                                    prompt_tokens,
+                                    completion_tokens,
+                                    status="limited",
+                                )
                         check_ram(self.settings)
                         result = await self._complete(
-                            messages, self.tools.schemas(tuple(selected_tools)), agent
+                            messages,
+                            self.tools.schemas(tuple(selected_tools)),
+                            agent,
+                            counter=attempts,
                         )
-                        llm_calls += 1
+                        llm_calls = attempts[0]
                         if not isinstance(result, dict):
                             raise ValueError("Model returned a non-object response")
                         usage = result.pop("_usage", {}) or {}
@@ -440,6 +540,7 @@ class ChatService:
                                 llm_calls,
                                 prompt_tokens,
                                 completion_tokens,
+                                provenance=provenance,
                             )
                         if len(events) + len(tool_calls) > int(agent["max_tool_calls"]):
                             break
@@ -481,19 +582,58 @@ class ChatService:
                                 name in {"update_task", "complete_task"}
                                 and str(arguments.get("task_id") or "") in created_task_ids
                             )
+                            from_evidence = untrusted or any(
+                                e.name
+                                in {
+                                    "search_documents",
+                                    "get_document_chunks",
+                                    "search_memory",
+                                    "hybrid_search",
+                                    "semantic_search",
+                                    "get_related_memory",
+                                }
+                                or (
+                                    e.name in self.tools.specs
+                                    and self.tools.specs[e.name].source != "builtin"
+                                )
+                                for e in events
+                            )
                             if (
-                                name in getattr(self.tools, "attachment_names", ())
-                                and name not in selected_tools
-                            ) or (
-                                evidence
-                                and (
-                                    name not in selected_tools
-                                    or clean(signature) != signature
-                                    or completed_mutations
+                                name not in selected_tools
+                                or (mutation and from_evidence and not MUTATION.search(text))
+                                or (
+                                    mutation
+                                    and from_evidence
+                                    and name
+                                    in {
+                                        "save_memory",
+                                        "update_memory",
+                                        "archive_memory",
+                                        "create_note",
+                                    }
+                                    and not re.search(
+                                        "запомни|сохрани|запиши|заметк|памят|remember|note",
+                                        text,
+                                        re.I,
+                                    )
+                                )
+                                or (
+                                    name in {"save_memory", "update_memory"}
+                                    and SECRET.search(str(arguments.get("content", "")))
+                                )
+                                or (
+                                    evidence
+                                    and (
+                                        name not in selected_tools
+                                        or clean(signature) != signature
+                                        or completed_mutations
+                                    )
                                 )
                             ):
                                 tool_result = {
                                     "ok": False,
+                                    "executed": False,
+                                    "suppressed": True,
                                     "error": "Действие не разрешено исходным поручением",
                                 }
                             elif targets_new_task:
@@ -570,6 +710,8 @@ class ChatService:
                                 "update_task",
                                 "complete_task",
                                 "create_reminder",
+                                "update_memory",
+                                "archive_memory",
                             }
                         ):
                             await trace.add(
@@ -593,7 +735,9 @@ class ChatService:
                                 llm_calls,
                                 prompt_tokens,
                                 completion_tokens,
+                                provenance=provenance,
                             )
+            outcome = "limited"
             answer = "Остановил выполнение: превышен лимит действий или времени."
             await trace.add("limited", answer)
             response = await self._finish(
@@ -613,6 +757,7 @@ class ChatService:
             )
             return response
         except TimeoutError:
+            outcome = "timeout"
             answer = "Остановил выполнение: истёк таймаут агента."
             await trace.add("timeout", answer)
             return await self._finish(
@@ -631,6 +776,7 @@ class ChatService:
                 status="timeout",
             )
         except asyncio.CancelledError:
+            outcome = "cancelled"
             duration = int((time.perf_counter() - started) * 1000)
             await self.engine.update_run(
                 run_id,
@@ -642,6 +788,7 @@ class ChatService:
             )
             raise
         except Exception as exc:
+            outcome = "model_error" if isinstance(exc, LLMUnavailable) else "failed"
             duration = int((time.perf_counter() - started) * 1000)
             await self.logs.add(
                 agent["id"],
@@ -664,6 +811,21 @@ class ChatService:
             self._running.pop(run_id, None)
             self._run_conversations.pop(run_id, None)
             self._run_retrievals.pop(run_id, None)
+            if learning:
+                try:
+                    await self.experience.record(
+                        run_id,
+                        conversation_id,
+                        task_type,
+                        agent["id"],
+                        events,
+                        outcome,
+                        int((time.perf_counter() - started) * 1000),
+                        attempts[0],
+                        state["generation"],
+                    )
+                except sqlite3.Error:
+                    logger.warning("Cannot record optional task metrics")
 
     async def _complete(
         self,
@@ -671,6 +833,7 @@ class ChatService:
         schemas: list[dict[str, Any]],
         agent: dict[str, Any],
         attempts: int = 2,
+        counter: list[int] | None = None,
     ) -> dict[str, Any]:
         method = self.llm.complete
         parameters = inspect.signature(method).parameters
@@ -689,6 +852,8 @@ class ChatService:
         last_error: Exception | None = None
         for attempt in range(attempts):
             try:
+                if counter is not None:
+                    counter[0] += 1
                 response = await method(messages, schemas, **kwargs)
                 if not isinstance(response, dict):
                     raise ValueError("Model returned a non-object response")
@@ -742,9 +907,12 @@ class ChatService:
         prompt_tokens: int,
         completion_tokens: int,
         status: str = "completed",
+        provenance: dict | None = None,
     ) -> ChatResponse:
         answer = self._validated_answer(answer, events)
-        await self.conversations.add_message(conversation_id, "assistant", answer, transport)
+        await self.conversations.add_message(
+            conversation_id, "assistant", answer, transport, metadata=provenance
+        )
         duration = int((time.perf_counter() - started) * 1000)
         timings = self._timing_summary(trace.items, duration)
         await self.logs.add(
@@ -776,6 +944,7 @@ class ChatService:
             conversation_id=conversation_id,
             text=answer,
             tool_events=events,
+            feedback_available=bool(provenance and provenance.get("feedback")),
             run_id=run_id,
             agent_id=agent_id,
             skills=skills,

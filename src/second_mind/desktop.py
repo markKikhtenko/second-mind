@@ -1037,6 +1037,17 @@ class ChatPage(BasePage):
             f"действий: {len(events)}"
         )
         layout.addWidget(toggle)
+        if result.get("feedback_available") and result.get("run_id"):
+            ratings=QHBoxLayout()
+            status=QLabel("Ответ помог?")
+            ratings.addWidget(status)
+            def rate(value):
+                self.work(lambda:self.client.request("PUT",f"/profile/feedback/{result['run_id']}",json={"rating":value}),
+                          lambda _:status.setText("Оценка сохранена"))
+            ratings.addWidget(self.button("Да","assistant",lambda:rate(1),kind="ghost"))
+            ratings.addWidget(self.button("Нет","assistant",lambda:rate(-1),kind="ghost"))
+            ratings.addStretch()
+            layout.addLayout(ratings)
         if failed:
             warning = QLabel(f"⚠ Ошибок инструментов: {len(failed)}")
             warning.setStyleSheet(
@@ -6203,6 +6214,7 @@ NAVIGATION = (
             ("inbox", "Входящие", "inbox", False),
             ("tasks", "Задачи", "tasks", False),
             ("memory", "Память", "memory", False),
+            ("profile", "Персонализация", "agents", False),
             ("projects", "Проекты", "projects", False),
             ("calendar", "Календарь", "calendar", False),
             ("automations","Автоматизации","automations",False),
@@ -6378,6 +6390,7 @@ class MainWindow(QMainWindow):
 
     def _create_pages(self) -> dict[str, BasePage]:
         from .automation_ui import AutomationPage
+        from .profile_ui import ProfilePage
         theme, client = self.theme, self.client
         return {
             "overview": self.dashboard,
@@ -6385,6 +6398,7 @@ class MainWindow(QMainWindow):
             "inbox": InboxPage(client, theme),
             "tasks": TasksPage(client, theme),
             "memory": MemoryPage(client, theme),
+            "profile": ProfilePage(client, theme),
             "projects": ProjectsPage(client, theme),
             "calendar": CalendarPage(client, theme),
             "automations": AutomationPage(client,theme),

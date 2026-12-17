@@ -184,6 +184,12 @@ try {
         }
     }
     Start-Core $CleanData $CurrentVersion
+    $ProfileState = Invoke-RestMethod -Uri "$ApiBaseUrl/api/profile"
+    if ($ProfileState.settings.learning -ne 0) { throw "Learning must be opt-in" }
+    $Entry = Invoke-RestMethod -Method Put -Uri "$ApiBaseUrl/api/profile/entries" `
+        -ContentType "application/json" -Body '{"category":"style","kind":"preference","value":"Concise answers","confirm":true}'
+    if ($Entry.status -ne 'confirmed') { throw "Profile CRUD smoke failed" }
+    Invoke-RestMethod -Method Delete -Uri "$ApiBaseUrl/api/profile/entries/$($Entry.id)" | Out-Null
     $Python = Join-Path (Split-Path -Parent $PSScriptRoot) ".venv\Scripts\python.exe"
     & $Python (Join-Path $PSScriptRoot "verify_multimodal.py") --url $ApiBaseUrl
     if ($LASTEXITCODE -ne 0) { throw "Installed OCR/PDF/XLSX verification failed" }
@@ -258,6 +264,12 @@ try {
             }
         }
         Start-Core $UpgradeData $CurrentVersion
+        $Storage = Invoke-RestMethod -Uri "$ApiBaseUrl/api/storage"
+        if ($Storage.schema_version -lt 9) { throw "Upgrade did not migrate the database" }
+        $ProfileState = Invoke-RestMethod -Uri "$ApiBaseUrl/api/profile"
+        if ($ProfileState.settings.learning -ne 0 -or $ProfileState.entries.Count -ne 0) {
+            throw "Upgrade unexpectedly learned from past messages"
+        }
         $tasks = Invoke-RestMethod -Uri "$ApiBaseUrl/api/tasks"
         $settings = Invoke-RestMethod -Uri "$ApiBaseUrl/api/settings"
         if (-not ($tasks.title -contains "upgrade-preservation-marker")) {

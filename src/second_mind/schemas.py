@@ -214,6 +214,7 @@ class ToolEvent(BaseModel):
 
 
 class ChatResponse(BaseModel):
+    feedback_available: bool = False
     conversation_id: str
     text: str
     tool_events: list[ToolEvent] = Field(default_factory=list)

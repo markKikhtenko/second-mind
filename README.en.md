@@ -4,6 +4,12 @@ Second Mind is a local-first personal AI assistant for Windows. It combines an i
 
 [Русская документация](README.md) · [Architecture](docs/architecture.md) · [Storage](docs/storage.md) · [Roadmap](ROADMAP.md) · [Security](SECURITY.md)
 
+## Version 0.9.0 · Adaptive Intelligence & Personalization
+
+Open **Персонализация** to enable optional local learning, review facts and response preferences, rate runs and link a single allowed Telegram ID. The owner profile starts empty. Review proposed and conflicting values before use. Local commands, topic selection and routing use no extra inference. Profile reset preserves original chats, ordinary knowledge, tasks and existing backups.
+
+[User guide in Russian](docs/personalization.md) · [Evaluation](docs/testing/v0.9.0.md)
+
 ## Version 0.8.0
 
 Paste or drop files into Assistant. The Windows installer includes Russian and English Tesseract OCR, PDFium and XLSX support. Use Settings → AI models to select and visually test an optional local VLM. Chat uploads stay temporary by default. Review original evidence in Documents → Attachments before adding it to the knowledge base.
@@ -68,7 +74,7 @@ Version 0.6.0 adds Integration Center, secure desktop OAuth, Google Calendar, an
 
 ## Windows installation
 
-Download `Second-Mind-Setup-0.8.0.exe` from [GitHub Releases](https://github.com/markKikhtenko/second-mind/releases). Python is not required. Setup bundles Core, Desktop, inbound/outbound MCP support, the Skill library, the detached updater and all HTTP, TLS and SOCKS runtime dependencies. Existing shortcuts and autostart state are left untouched during an update.
+Download `Second-Mind-Setup-0.9.0.exe` from [GitHub Releases](https://github.com/markKikhtenko/second-mind/releases). Python is not required. Setup bundles Core, Desktop, inbound/outbound MCP support, the Skill library, the detached updater and all HTTP, TLS and SOCKS runtime dependencies. Existing shortcuts and autostart state are left untouched during an update.
 
 Program files are installed per user. Data remains under `%LOCALAPPDATA%\Second Mind\Second Mind`, so normal reinstall and uninstall preserve the database, attachments and settings.
 

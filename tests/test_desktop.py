@@ -37,6 +37,16 @@ from second_mind.desktop import (  # noqa: E402
 from second_mind.ui_theme import LIGHT  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def isolate_theme_settings(monkeypatch, tmp_path):
+    from PySide6.QtCore import QSettings
+
+    monkeypatch.setattr(
+        "second_mind.desktop.QSettings",
+        lambda *_: QSettings(str(tmp_path / "theme.ini"), QSettings.Format.IniFormat),
+    )
+
+
 class FakeClient:
     def __init__(self) -> None:
         self.calls: list[tuple[str, str]] = []
@@ -340,7 +350,8 @@ def test_all_desktop_pages_construct_and_themes_apply() -> None:
     client = FakeClient()
     window = MainWindow(client, theme, FakeController())  # type: ignore[arg-type]
     window.show()
-    assert len(window.pages) == 21
+    assert len(window.pages) == 22
+    assert 'profile' in window.pages
     assert set(window.sidebar.buttons) == set(window.pages)
     window.open_page("storage")
     assert window.stack.currentWidget() is window.pages["storage"]

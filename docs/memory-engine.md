@@ -78,3 +78,7 @@ No image understanding is claimed for GPT-OSS-20B. A scanned PDF or image withou
 Knowledge, documents and vectors remain in the local data directory. External embedding URLs are rejected. Export omits vector BLOBs and redacts secret-like material. SQLite Backup API snapshots include the new tables and queue; old backups can still retain data deleted later.
 
 Migration 5 preserves v0.4.x tasks, projects, documents, conversations, agents, Skills, Telegram state and incomplete work. Existing memories are enqueued, not synchronously embedded, so the first v0.5.0 startup remains usable even with no embedding model configured.
+
+## Personalization in v0.9
+
+The [owner profile](personalization.md) is a separate, local source for ContextManager. It has no vector copies. Proposed facts and conflicting values are excluded from the profile prompt. Revisions and deletions invalidate old prompt history across chats to exclude paraphrases as well as direct quotes. A new extractive summary is built only from eligible messages. Ordinary memory deletion also removes matching retrieval runs and consolidation suggestions, alongside existing FTS and embedding cleanup. Historical archives and independent sources have their own retention.

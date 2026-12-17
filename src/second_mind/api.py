@@ -21,6 +21,7 @@ from .config import AppSettings
 from .container import Container
 from .llm import LLMUnavailable
 from .memory_engine import EmbeddingUnavailable
+from .profile_api import register_profile
 from .repositories import utcnow
 from .schemas import (
     AgentConfigCreate,
@@ -117,6 +118,7 @@ def create_app(container: Container | None = None) -> FastAPI:
 
     register_api(router,target)
     register_media(router,target)
+    register_profile(router,target.chat.profile)
 
     @router.get("/ping")
     async def ping() -> dict[str, Any]:
@@ -254,6 +256,10 @@ def create_app(container: Container | None = None) -> FastAPI:
                 target.secrets.set("telegram_proxy_password", telegram_proxy_password)
             if llm_api_token is not None:
                 target.secrets.set("llm_api_token", llm_api_token)
+            if "telegram_allowed_user_ids" in changes:
+                state=await target.chat.profile.state()
+                if state["telegram_id"] and state["telegram_id"] not in map(str,candidate.telegram_allowed_user_ids):
+                    await target.chat.profile.configure(state["learning"],None)
             target.save_settings()
             new_embedding = (
                 target.settings.embedding_model,

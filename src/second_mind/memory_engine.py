@@ -1259,6 +1259,12 @@ class MemoryEngine:
         used = 0
         budget = self.settings.rag_context_chars
         for index, result in enumerate(search["results"], 1):
+            if result.get("owner_type")=="memory" and (
+                result.get("status") in ("outdated","archived")
+                or (result.get("valid_to") and result["valid_to"]<=utcnow())
+                or (result.get("valid_from") and result["valid_from"]>utcnow())
+            ):
+                continue
             content = str(result["content"]).strip()
             source = {
                 key: result.get(key)

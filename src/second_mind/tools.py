@@ -560,7 +560,7 @@ class SystemTools:
         )
 
     def schemas(self, allowed: tuple[str, ...] | None = None) -> list[dict[str, Any]]:
-        names = allowed or tuple(self.specs)
+        names = tuple(self.specs) if allowed is None else allowed
         return [self.specs[name].openai_schema() for name in names if name in self.specs]
 
     @staticmethod
@@ -589,7 +589,7 @@ class SystemTools:
                 return result
             policy = await self.control.tool_policy(context.agent_id, name, spec.permission)
             timeout_seconds = await self.control.tool_timeout(context.agent_id, name)
-            if await self.control.agent_requires_confirmation(context.agent_id, spec.permission):
+            if policy != "deny" and await self.control.agent_requires_confirmation(context.agent_id, spec.permission):
                 policy = "confirm"
         if policy == "deny":
             result = {"ok": False, "error": "Tool execution is prohibited by backend policy"}

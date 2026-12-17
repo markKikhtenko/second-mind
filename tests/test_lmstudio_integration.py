@@ -22,7 +22,8 @@ async def test_real_local_lm_studio_chat() -> None:
     response = await provider.complete(
         [{"role": "user", "content": "Ответь одним словом: готов"}],
         [],
-        max_tokens=16,
+        # Allow reasoning models enough budget to emit a final answer.
+        max_tokens=256,
         timeout_seconds=60,
     )
     assert str(response.get("content") or "").strip()

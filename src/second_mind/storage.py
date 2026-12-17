@@ -40,6 +40,9 @@ class StorageManager:
     """Safe local storage operations for SQLite, attachments and portable archives."""
 
     TABLES = (
+        "profile_entries",
+        "profile_changes",
+        "task_experience",
         "tasks",
         "memories",
         "projects",

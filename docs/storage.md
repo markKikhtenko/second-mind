@@ -46,3 +46,9 @@ Relocation also requires confirmation. Data is copied into a staging directory a
 - **Open folder** opens the active data directory in Windows Explorer.
 
 All long-running operations are dispatched outside the GUI thread.
+
+## SQLite v9
+
+Migration 9 uses the same transactional migration runner and adds profile_settings, profile_entries, profile_changes and task_experience. No historical chats are classified during upgrade. A failed v9 transaction leaves v8 usable. The detached updater retains the pre-install database and application for rollback. Storage backups include the SQLite snapshot and existing configuration. Restoring an old archive may restore deleted profile information and Telegram binding. Check both after recovery.
+
+The full JSON export includes profile entries, change history and experience. Profile reset removes those three collections and unlinks the Telegram owner. It does not erase the existing chat archive, source documents, other database records or copies exported earlier. See [retention and commands](personalization.md).

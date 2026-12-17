@@ -76,6 +76,7 @@ class TelegramGateway:
         return bool(
             message.chat.type == ChatType.PRIVATE
             and message.from_user
+            and message.chat.id == message.from_user.id
             and message.from_user.id in set(self.settings.telegram_allowed_user_ids)
         )
 
@@ -259,6 +260,8 @@ class TelegramGateway:
                 "- /status — состояние Core, модели и доставки\n"
                 "- /cancel — отменить текущий запрос\n"
                 "- /new — новый диалог без удаления долговременной памяти\n\n"
+                "После привязки ID на компьютере можно сказать «Отвечай короче», "
+                "«Что ты знаешь обо мне?» или «Забудь это».\n"
                 "Примеры: `Запомни, что роутер называется Порфирий` или "
                 "`Создай задачу позвонить завтра`."
             )
@@ -416,6 +419,7 @@ class TelegramGateway:
                 "chat_id": message.chat.id,
                 "message_id":message.message_id,"group":message.media_group_id,
                 "text": message.text or message.caption,
+                "forwarded": bool(message.forward_origin or message.via_bot),
                 "has_voice": message.voice is not None,
                 "has_photo": bool(message.photo),
                 "has_document": message.document is not None,
@@ -441,6 +445,9 @@ class TelegramGateway:
         chat_id = int(payload["chat_id"])
         user_id = int(item["sender_id"])
         item_id = str(item["id"])
+        if chat_id != user_id or user_id not in self.settings.telegram_allowed_user_ids:
+            await self.inbox.mark_processing_stage(item_id, "failed", "authorization")
+            return
         stage = "received"
         typing_task: asyncio.Task[Any] | None = None
         logger.info(
@@ -450,6 +457,11 @@ class TelegramGateway:
         )
         try:
             text = str(payload.get("text") or "")
+            if payload.get("forwarded"):
+                await self.inbox.mark_processing_stage(item_id, "completed", "completed")
+                await self._queue_response(item_id,chat_id,user_id,
+                    "Пересланное сообщение не выполняю. Укажите своё поручение отдельно.")
+                return
             if text.strip().startswith("/"):
                 await self.inbox.mark_processing_stage(item_id, "processing", "inference")
                 stage = "inference"
@@ -601,7 +613,7 @@ class TelegramGateway:
         return html.unescape(re.sub(r"<[^>]+>", "", value))
 
     async def _send_item(self, item: dict[str, Any]) -> None:
-        if str(item["id"]).startswith("automation:") and int(item["chat_id"]) not in self.settings.telegram_allowed_user_ids:
+        if int(item["chat_id"]) not in self.settings.telegram_allowed_user_ids:
             raise PermissionError("Получатель уведомлений больше не разрешён")
         if not self.bot:
             raise RuntimeError("Telegram bot is stopped")

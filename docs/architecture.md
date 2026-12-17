@@ -129,3 +129,14 @@ The Storage Manager uses SQLite's online Backup API rather than copying live dat
 - Prompts can recommend actions but cannot change agent allowlists or `auto/confirm/deny` policies.
 - No general shell, arbitrary filesystem or computer-control tool is registered for agents.
 - Bionic compatibility uses standard Agent Skills and the public MCP/LM Studio interfaces only.
+
+## Adaptive Intelligence & Personalization · v0.9
+
+The existing ChatService owns Personalization and Experience. Telegram first checks private chat identity, allowlist and Inbox deduplication. Voice transcription follows the same direct text path. Owner access also requires the local profile binding. Desktop supplies direct input. Dry runs, attachment evidence, background work and MCP outputs cannot invoke the profile classifier. No migration from chat history is attempted.
+
+1. Local Russian commands and opt-in patterns run before agent inference. A transaction checks normalized text, single-valued fields and conflicts. The only possible outputs are profile data, ratings and local replies. No profile write edits an agent, Skill, tool permission or system prompt.
+2. AgentEngineStore retains deterministic simple routes. For an ambiguous Personal Agent query, Experience scores the last 40 matching outcomes by intent and domains. Ratings outweigh one success. A continuation can reuse a previous specialist. A single handoff occurs before inference. Only mutually allowed built-in read tools with automatic policy survive, and budgets use the lower limits. SystemTools still applies backend checks. There is one tool loop.
+3. ContextManager combines MemoryEngine retrieval, Entity Registry links, current tasks and projects, confirmed profile fields and relevant turns. It selects from up to 160 recent messages per chat, with excerpts of up to five older pairs and their original identifiers. No persistent summary copy exists. The optional profile and work items share at most 1,800 characters. Retrieval and profile data stay outside the system prompt. The newest user message remains last. The variable context budget excludes mandatory instructions and the current request.
+4. The shared model lock, embedding cache, indexing worker and visual evidence limits remain in use. The experience table records fixed categories and timings, never raw arguments, prompts or exception messages. The existing diagnostic logs are separate. A generation check prevents in-flight runs from recreating experience after reset.
+
+See [owner controls](personalization.md), [storage](storage.md) and [evaluation](testing/v0.9.0.md).

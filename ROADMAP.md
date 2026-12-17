@@ -123,6 +123,14 @@
 - [ ] Reading order in complex layouts and handwritten text benchmarks
 - [ ] Fine-grained GPU model residency controls when instance ownership can be established
 
+## 0.9 — Adaptive Intelligence & Personalization
+
+- [x] Local owner profile, evidence, revisions, expiry, manual conflict review and feedback
+- [x] Opt-in learning from Desktop and a linked private Telegram account
+- [x] Topic-aware context, summaries with references, read-only delegation and outcome ranking
+- [x] SQLite v9 upgrade, archive restore and comparative evaluation
+- [ ] Broader multilingual phrasing and long-term quality studies on consented interactions
+
 ## 1.0
 
 - [ ] Full accessibility audit and additional localizations

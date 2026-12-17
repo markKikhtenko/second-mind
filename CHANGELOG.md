@@ -4,6 +4,22 @@ All notable changes follow Keep a Changelog. Versions use Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-17
+
+### Added
+
+- Opt-in owner profile, evidence and change history, temporary values, feedback, conflict review and JSON export in Desktop.
+- Russian profile commands in Desktop and linked private Telegram text and voice conversations.
+- Topic selection, extractive summaries with message references, bounded read-only delegation and local task statistics.
+- SQLite v9, repeatable offline and live evaluation scripts, and packaged profile and upgrade checks.
+
+### Changed
+
+- Revoke prompt history when knowledge is removed or replaced. Apply validity dates before adding ordinary memories to prompts.
+- Enforce selected tool lists during execution, preserve explicit denials and recheck Telegram recipients at delivery.
+
+[Usage and privacy](docs/personalization.md) · [Testing](docs/testing/v0.9.0.md)
+
 ## [0.8.0] - 2026-12-17
 
 ### Added
