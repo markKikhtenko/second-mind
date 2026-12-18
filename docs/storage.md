@@ -52,3 +52,7 @@ All long-running operations are dispatched outside the GUI thread.
 Migration 9 uses the same transactional migration runner and adds profile_settings, profile_entries, profile_changes and task_experience. No historical chats are classified during upgrade. A failed v9 transaction leaves v8 usable. The detached updater retains the pre-install database and application for rollback. Storage backups include the SQLite snapshot and existing configuration. Restoring an old archive may restore deleted profile information and Telegram binding. Check both after recovery.
 
 The full JSON export includes profile entries, change history and experience. Profile reset removes those three collections and unlinks the Telegram owner. It does not erase the existing chat archive, source documents, other database records or copies exported earlier. See [retention and commands](personalization.md).
+
+## SQLite v10
+
+Migration 10 adds owner records, project history, goal links, decision revisions, assignment plans, step checkpoints, initiative feedback, derived summaries and a singleton control row. The schema and triggers are in [workspace_schema.py](../src/second_mind/workspace_schema.py). No prior transcript is converted to a goal. JSON export includes these tables. Backups preserve the full SQLite snapshot. The Core restore route sets the global stop, pauses ready background work and marks interrupted operations for review. Review old permissions before resuming after a restore.

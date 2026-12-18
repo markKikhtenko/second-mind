@@ -10,6 +10,7 @@ from typing import Any, TypeVar
 from .attachment_schema import ATTACHMENTS
 from .automation_schema import SCHEMA
 from .profile_schema import PROFILE
+from .workspace_schema import WORKSPACE
 
 T = TypeVar("T")
 
@@ -743,6 +744,7 @@ MIGRATIONS: list[tuple[int, str]] = [
     (7, SCHEMA),
     (8, ATTACHMENTS),
     (9, PROFILE),
+    (10, WORKSPACE),
 ]
 
 

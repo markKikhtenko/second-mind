@@ -67,6 +67,8 @@ class Notifications:
                     if not channels:
                         continue
                 recipient = item["recipient"]
+                if item["category"]=="workspace" and recipient!=conn.execute("SELECT telegram_id FROM profile_settings").fetchone()[0]:
+                    channels.discard("telegram")
                 outbox = None
                 if "telegram" in channels and recipient in map(
                     str, self.core.settings.telegram_allowed_user_ids

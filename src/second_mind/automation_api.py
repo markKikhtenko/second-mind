@@ -176,7 +176,11 @@ class AutomationCommands:
             source = "week" if name == "get_weekly_review" else "morning"
             return (
                 await e.sources.briefing(
-                    Automation(**preset(source), timezone=(await e.options()).timezone), e.clock()
+                    Automation(**preset(source), timezone=(await e.options()).timezone),
+                    e.clock(),
+                    include_workspace=self.core.chat.profile.authorized(
+                        await self.core.chat.profile.state(), ctx.transport, ctx.user_id
+                    ),
                 )
             )[1]
         if name == "get_notifications":
@@ -269,7 +273,7 @@ class AutomationCommands:
             approval = await self.core.agent_engine.get_approval(text.partition(" ")[2].strip())
             if (
                 approval
-                and approval["tool_name"] in WRITES
+                and (approval["tool_name"] in WRITES or approval["tool_name"] in getattr(self.core.tools,"workspace_names",()))
                 and transport == "telegram"
                 and (
                     approval["transport"] != transport

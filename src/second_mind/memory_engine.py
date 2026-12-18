@@ -814,7 +814,8 @@ class MemoryEngine:
                 and not self.model_lock.locked()
                 and time.monotonic() - self._last_consolidation_monotonic >= 6 * 3600
             ):
-                await self.consolidate()
+                if not await self.db.fetch_one("SELECT 1 FROM autonomy_settings WHERE stopped=1"):
+                    await self.consolidate()
                 self._last_consolidation_monotonic = time.monotonic()
             self._wake.clear()
             with suppress(TimeoutError):
@@ -1367,7 +1368,7 @@ class MemoryEngine:
             or self.last_consolidated_at,
         }
 
-    async def consolidate(self, limit: int | None = None) -> dict[str, Any]:
+    async def consolidate(self, limit: int | None = None, *, reflect=False, automatic=False) -> dict[str, Any]:
         started = time.perf_counter()
         limit = limit or self.settings.memory_consolidation_batch_size
         rows = await self.db.fetch_all(
@@ -1406,6 +1407,10 @@ class MemoryEngine:
                     now,
                 ),
             )
+        summaries = []
+        if reflect:
+            from .reflection import reflections
+            summaries = await self.db.run(lambda conn: reflections(conn, limit, automatic))
         self.last_consolidated_at = now
         duration_ms = int((time.perf_counter() - started) * 1000)
         await self.db.execute(
@@ -1415,6 +1420,7 @@ class MemoryEngine:
             (new_id(), len(rows), len(suggestions[:100]), duration_ms, "completed", now),
         )
         return {
+            "summaries": summaries,
             "processed": len(rows),
             "suggestions": len(suggestions[:100]),
             "duration_ms": duration_ms,

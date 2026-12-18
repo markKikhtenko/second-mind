@@ -255,7 +255,10 @@ class ChatService:
         )
         if direct:
             try:
-                local = await self.profile.handle(text, message, state)
+                from .workspace_chat import handle
+                local = await handle(self.workspace,text,conversation_id) if hasattr(self,"workspace") else None
+                if local is None:
+                    local = await self.profile.handle(text, message, state)
             except ValueError as exc:
                 local = str(exc)
             if local is not None:
@@ -271,7 +274,7 @@ class ChatService:
             transport == "telegram"
             and not owner
             and re.match(
-                r"^(что ты (знаешь|помнишь) обо мне|мой профиль|почему ты так решил|исправь информацию|забудь это|запомни это|всегда делай|больше так не делай)",
+                r"^(какие у меня (сейчас )?цели|(?:покажи|создай|подтверди|останови|подготовь|продолжи|отмени) (?:это |мои |свои )?(?:цел|поручен|исследован|предложен|инициатив)|отключи фоновую активность|что ты (знаешь|помнишь) обо мне|мой профиль|почему ты так решил|исправь информацию|забудь это|запомни это|всегда делай|больше так не делай)",
                 text.strip(),
                 re.I,
             )

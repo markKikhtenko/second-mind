@@ -273,6 +273,9 @@ class MemoryRepository:
     def equivalent_content(cls, left: str, right: str) -> bool:
         normalized_left = " ".join(left.casefold().replace("ё", "е").split())
         normalized_right = " ".join(right.casefold().replace("ё", "е").split())
+        # Different measurements, dates and version numbers are distinct evidence.
+        if re.findall(r"\d+(?:[.,]\d+)*",normalized_left)!=re.findall(r"\d+(?:[.,]\d+)*",normalized_right):
+            return False
         if SequenceMatcher(None, normalized_left, normalized_right).ratio() >= 0.9:
             return True
         left_tokens = cls.meaning_tokens(left)

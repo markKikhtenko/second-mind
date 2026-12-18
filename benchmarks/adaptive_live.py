@@ -14,6 +14,7 @@ async def run():
     with tempfile.TemporaryDirectory() as tmp:
         os.environ["SECOND_MIND_DATA_DIR"] = tmp
         core = Container.for_data_dir(Path(tmp), MemorySecretStore())
+        core.settings.llm_base_url = os.getenv("SECOND_MIND_TEST_RUNTIME",core.settings.llm_base_url)
         core.settings.llm_model = "openai/gpt-oss-20b"
         core.settings.llm_reasoning_effort = "low"
         await core.agent_engine.initialize()

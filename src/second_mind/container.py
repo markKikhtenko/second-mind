@@ -39,6 +39,7 @@ from .system import windows_autostart_enabled
 from .telegram_gateway import TelegramGateway
 from .tools import SystemTools
 from .updates import UpdateService
+from .workspace import Workspace
 
 
 class ModelGate(asyncio.Lock):
@@ -137,6 +138,7 @@ class Container:
         self.automations = ProactiveEngine(self)
         self.scheduler.automations = self.automations
         self.chat.automation_commands = AutomationCommands(self)
+        self.workspace = Workspace(self)
         self.scheduler.telegram_sender = self.telegram.send
         self.updates = UpdateService(self.settings, __version__)
         self._llm_warmup_task: asyncio.Task[None] | None = None

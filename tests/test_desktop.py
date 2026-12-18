@@ -350,7 +350,8 @@ def test_all_desktop_pages_construct_and_themes_apply() -> None:
     client = FakeClient()
     window = MainWindow(client, theme, FakeController())  # type: ignore[arg-type]
     window.show()
-    assert len(window.pages) == 22
+    assert len(window.pages) == 23
+    assert window.pages['workspace'].tabs.count() == 8
     assert 'profile' in window.pages
     assert set(window.sidebar.buttons) == set(window.pages)
     window.open_page("storage")

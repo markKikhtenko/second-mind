@@ -107,7 +107,7 @@ try {
     }
     $Tools = Invoke-RestMethod -Uri "$ApiBase/integrations/tools" -TimeoutSec 20
     $Discovered = @($Tools | Where-Object { $_.integration_id -eq $Server.integration_id })
-    if ($Discovered.Count -lt 4 -or $Discovered.remote_name -notcontains "list_automations") {
+    if ($Discovered.Count -lt 4 -or $Discovered.remote_name -notcontains "list_automations" -or $Discovered.remote_name -notcontains "list_goals") {
         throw "Packaged MCP discovery returned only $($Discovered.Count) tools."
     }
     Write-Host "Packaged Core discovered $($Discovered.Count) tools from packaged MCP server."

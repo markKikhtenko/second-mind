@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 
+from . import workspace_models as workspace
 from .automation_catalog import READS, WRITES
 from .automation_rules import Automation
 from .container import Container
@@ -39,10 +41,61 @@ async def execute(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         arguments,
         ToolContext(
             transport="mcp",
-            agent_id="automation" if name in READS + WRITES else "personal",
+            agent_id="workspace"
+            if name in value.tools.workspace_names
+            else "automation"
+            if name in READS + WRITES
+            else "personal",
             allow_external=False,
         ),
     )
+
+
+_pending_reads: dict[str, float] = {}
+
+
+@mcp.tool()
+async def workspace_result(approval_id: str) -> dict[str, Any]:
+    """Collect a single approved read in this session within five minutes."""
+    if _pending_reads.get(approval_id, 0) < time.monotonic():
+        return {"ok": False, "error": "Unknown or expired request"}
+    core = await container()
+    item = await core.agent_engine.get_approval(approval_id)
+    if (
+        not item
+        or item["transport"] != "mcp"
+        or item["tool_name"] not in workspace.READ
+        or item["status"] != "approved"
+    ):
+        return {"ok": False, "error": "Read not approved"}
+    if not _pending_reads.pop(approval_id, None):
+        return {"ok": False, "error": "Already collected"}
+    return await core.tools.execute(
+        item["tool_name"],
+        item["arguments"],
+        ToolContext(transport="mcp", agent_id="workspace", confirmed_action_id=approval_id),
+    )
+
+
+def register_workspace(name, schema):
+    async def call(payload):
+        result = await execute(name, payload.model_dump(mode="json"))
+        if result.get("requires_confirmation") and name in workspace.READ:
+            if len(_pending_reads) >= 128:
+                _pending_reads.pop(next(iter(_pending_reads)))
+            _pending_reads[result["approval_id"]] = time.monotonic() + 300
+            result["message"] = "Approve in Desktop, then call workspace_result in this session."
+        return result
+
+    call.__name__ = name
+    call.__annotations__ = {"payload": schema, "return": dict[str, Any]}
+    call.__doc__ = name.replace("_", " ") + ". Requires owner approval in Desktop."
+    mcp.tool()(call)
+
+
+for operation, model in (workspace.READ | workspace.WRITE).items():
+    if operation != "get_workspace":
+        register_workspace(operation, model)
 
 
 @mcp.tool()

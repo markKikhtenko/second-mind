@@ -4,6 +4,22 @@ All notable changes follow Keep a Changelog. Versions use Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-18
+
+### Added
+
+- Personal Workspace for goals, tasks, milestones, initiatives, assignments, research and decision history.
+- SQLite v10 with source invalidation, reviewable checkpoints, restorable stop state and structured exports.
+- Owner commands in Desktop and Telegram, constrained Workspace tools, 15 targeted Skills and approved MCP reads.
+- Four autonomy modes. New scheduled analysis and assignment execution are opt-in. Scheduled briefings can include selected workspace sections.
+
+### Fixed
+
+- Knowledge deduplication preserves different numeric measurements, dates and versions.
+- Archive restore pauses queued workspace assignments before automation recovery.
+
+See the [guide](docs/workspace.md) and [Windows test report](docs/testing/v0.10.0.md).
+
 ## [0.9.0] - 2026-12-17
 
 ### Added

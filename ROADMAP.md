@@ -131,6 +131,15 @@
 - [x] SQLite v9 upgrade, archive restore and comparative evaluation
 - [ ] Broader multilingual phrasing and long-term quality studies on consented interactions
 
+## 0.10 — Autonomous Personal Assistant
+
+- [x] Linked goals, project stages, Kanban, decisions and owner feedback
+- [x] Bounded read plans, source attribution, persistent checkpoints and review after interruption
+- [x] Opt-in reflection, initiatives, personal briefing sections and durable stop
+- [x] Desktop, linked Telegram owner commands, REST and approval-gated MCP
+- [ ] Broader language coverage, deeper comparisons across long documents and live search adapters
+- [ ] Longer-term evaluation of relevance and user feedback on real opt-in profiles
+
 ## 1.0
 
 - [ ] Full accessibility audit and additional localizations

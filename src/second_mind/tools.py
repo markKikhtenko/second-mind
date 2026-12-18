@@ -302,6 +302,7 @@ class ToolContext:
     transport: str
     user_id: str | None = None
     allow_external: bool = False
+    owner_action: bool = False
     agent_id: str = ""
     conversation_id: str | None = None
     run_id: str | None = None
@@ -599,6 +600,8 @@ class SystemTools:
             return {"ok":False,"error":"Действие требует подтверждения"}
         if name in getattr(self,"automation_mutations",()) and not context.confirmed_action_id:
             policy="confirm"
+        if name in getattr(self,"workspace_names",()) and (context.transport=="mcp" or spec.permission!="read" and not context.owner_action):
+            policy="confirm"
         if context.dry_run and spec.permission != "read":
             result = {
                 "ok": True,
@@ -652,6 +655,7 @@ class SystemTools:
             if (
                 not approval
                 or approval["status"] not in {"pending", "approved"}
+                or (name in getattr(self,"workspace_names",()) and approval["status"]!="approved")
                 or approval["agent_id"] != context.agent_id
                 or approval["tool_name"] != name
                 or approval["arguments"] != arguments
@@ -675,7 +679,7 @@ class SystemTools:
             await self.control.resolve_approval(
                 context.confirmed_action_id,
                 "completed" if resolved.get("ok") else "failed",
-                resolved,
+                {"ok":resolved.get("ok")} if name in getattr(self,"workspace_names",()) else resolved,
             )
         return resolved
 
@@ -697,6 +701,9 @@ class SystemTools:
             if result.get("ok")
             else "failed"
         )
+        if name in getattr(self,"workspace_names",()):
+            arguments={}
+            result={"ok":result.get("ok")}
         await self.control.record_tool_call(
             run_id=context.run_id,
             agent_id=context.agent_id,
@@ -716,6 +723,10 @@ class SystemTools:
             return {"ok": False, "error": "Pending approval not found"}
         if not await self.control.db.execute("UPDATE tool_approvals SET status='approved' WHERE id=? AND status='pending'",(approval_id,)):
             return {"ok":False,"error":"Действие уже обработано"}
+        # A local MCP read is redeemed once, in the requesting stdio session.
+        # No private result is copied into the approval log.
+        if approval["transport"]=="mcp" and approval["tool_name"] in getattr(self,"workspace_names",()) and self.specs[approval["tool_name"]].permission=="read":
+            return {"ok":True,"approved":True}
         return await self.execute(
             approval["tool_name"],
             approval["arguments"],

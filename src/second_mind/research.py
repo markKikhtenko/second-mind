@@ -182,7 +182,7 @@ class Sources:
             )
             return clean(tag)
 
-    async def briefing(self, c, now):
+    async def briefing(self, c, now, *, include_workspace=True):
         local = now.astimezone(zone(c.timezone))
         today = local.date()
         tomorrow = today + timedelta(days=1)
@@ -298,6 +298,14 @@ class Sources:
                 ((now - timedelta(days=1)).isoformat(),),
             ):
                 lines.append(r["name"] + " · " + r["last_result"][:120])
+        if include_workspace and c.source in ("morning","evening","week","tomorrow") and hasattr(self.core,"workspace"):
+            from .workspace import state, summary
+            settings=(await self.db.run(state))["settings"]
+            if settings["sections"] and "briefing" not in settings["disabled"] and ("telegram" not in c.channels or c.recipient==(await self.core.chat.profile.state())["telegram_id"]):
+                extra=await self.db.run(lambda conn:summary(conn,settings["sections"],settings["brief"]))
+                if extra:
+                    lines.append(extra)
+                    count+=1
         if c.source == "suggestions":
             expiring = await self.db.fetch_all(
                 """SELECT content,valid_to FROM memories

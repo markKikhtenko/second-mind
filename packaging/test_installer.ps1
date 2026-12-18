@@ -186,6 +186,10 @@ try {
     Start-Core $CleanData $CurrentVersion
     $ProfileState = Invoke-RestMethod -Uri "$ApiBaseUrl/api/profile"
     if ($ProfileState.settings.learning -ne 0) { throw "Learning must be opt-in" }
+    $Workspace = Invoke-RestMethod -Uri "$ApiBaseUrl/api/workspace"
+    if ($Workspace.background.settings.mode -ne "reactive") { throw "Workspace must be opt-in" }
+    $Goal = Invoke-RestMethod -Method Post -Uri "$ApiBaseUrl/api/workspace/create_goal" -ContentType "application/json" -Body '{"title":"Test goal","status":"active"}'
+    if ($Goal.status -ne 'active') { throw "Installed workspace failed to save a goal" }
     $Entry = Invoke-RestMethod -Method Put -Uri "$ApiBaseUrl/api/profile/entries" `
         -ContentType "application/json" -Body '{"category":"style","kind":"preference","value":"Concise answers","confirm":true}'
     if ($Entry.status -ne 'confirmed') { throw "Profile CRUD smoke failed" }
@@ -264,8 +268,10 @@ try {
             }
         }
         Start-Core $UpgradeData $CurrentVersion
+        $Workspace = Invoke-RestMethod -Uri "$ApiBaseUrl/api/workspace"
+        if ($Workspace.background.settings.mode -ne "reactive" -or $Workspace.goals.Count -ne 0) { throw "Unexpected workspace state after upgrade" }
         $Storage = Invoke-RestMethod -Uri "$ApiBaseUrl/api/storage"
-        if ($Storage.schema_version -lt 9) { throw "Upgrade did not migrate the database" }
+        if ($Storage.schema_version -lt 10) { throw "Upgrade did not migrate the database" }
         $ProfileState = Invoke-RestMethod -Uri "$ApiBaseUrl/api/profile"
         if ($ProfileState.settings.learning -ne 0 -or $ProfileState.entries.Count -ne 0) {
             throw "Upgrade unexpectedly learned from past messages"

@@ -4,6 +4,16 @@ Second Mind is a local-first personal AI assistant for Windows. It combines an i
 
 [Русская документация](README.md) · [Architecture](docs/architecture.md) · [Storage](docs/storage.md) · [Roadmap](ROADMAP.md) · [Security](SECURITY.md)
 
+## Version 0.10.0 · Autonomous Personal Assistant
+
+Open **Цели и поручения** to link goals to real tasks, review project milestones and proposals, compare alternatives, or approve a research plan. Results include sources and retrieval dates. Work can continue across restarts. An interrupted step needs owner review.
+
+The upgrade starts in reactive mode. The **Фон** tab controls optional memory reflection, initiatives and bounded execution. Background plans read selected sources only. **Остановить фон** persists across restarts. Voice and text commands share the linked Telegram owner profile.
+
+[Workspace guide (Russian)](docs/workspace.md) · [Execution model](docs/autonomous-intelligence.md) · [Evaluation](docs/testing/v0.10.0.md)
+
+![An assignment with a persisted checkpoint](docs/screenshots/v0.10.0/assignment.png)
+
 ## Version 0.9.0 · Adaptive Intelligence & Personalization
 
 Open **Персонализация** to enable optional local learning, review facts and response preferences, rate runs and link a single allowed Telegram ID. The owner profile starts empty. Review proposed and conflicting values before use. Local commands, topic selection and routing use no extra inference. Profile reset preserves original chats, ordinary knowledge, tasks and existing backups.
@@ -74,7 +84,7 @@ Version 0.6.0 adds Integration Center, secure desktop OAuth, Google Calendar, an
 
 ## Windows installation
 
-Download `Second-Mind-Setup-0.9.0.exe` from [GitHub Releases](https://github.com/markKikhtenko/second-mind/releases). Python is not required. Setup bundles Core, Desktop, inbound/outbound MCP support, the Skill library, the detached updater and all HTTP, TLS and SOCKS runtime dependencies. Existing shortcuts and autostart state are left untouched during an update.
+Download `Second-Mind-Setup-0.10.0.exe` from [GitHub Releases](https://github.com/markKikhtenko/second-mind/releases). Python is not required. Setup bundles Core, Desktop, inbound/outbound MCP support, the Skill library, the detached updater and all HTTP, TLS and SOCKS runtime dependencies. Existing shortcuts and autostart state are left untouched during an update.
 
 Program files are installed per user. Data remains under `%LOCALAPPDATA%\Second Mind\Second Mind`, so normal reinstall and uninstall preserve the database, attachments and settings.
 

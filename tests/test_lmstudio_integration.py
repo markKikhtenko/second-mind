@@ -16,7 +16,9 @@ pytestmark = pytest.mark.integration
     reason="Set SECOND_MIND_RUN_LLM_INTEGRATION=1 only with a real loaded local model",
 )
 async def test_real_local_lm_studio_chat() -> None:
-    provider = LMStudioProvider(AppSettings(), MemorySecretStore())
+    settings=AppSettings()
+    settings.llm_base_url=os.getenv("SECOND_MIND_TEST_RUNTIME",settings.llm_base_url)
+    provider = LMStudioProvider(settings, MemorySecretStore())
     health = await provider.health()
     assert health["available"] is True
     response = await provider.complete(

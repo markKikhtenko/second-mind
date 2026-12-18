@@ -119,6 +119,20 @@ def create_app(container: Container | None = None) -> FastAPI:
     register_api(router,target)
     register_media(router,target)
     register_profile(router,target.chat.profile)
+    from .workspace import summary
+    from .workspace_models import Settings as WorkspaceSettings
+
+    @router.get("/workspace")
+    async def workspace():
+        return await target.workspace.owner("get_workspace")
+
+    @router.put("/workspace/settings")
+    async def configure_workspace(payload:dict[str,Any],restart:bool=False):
+        return await target.workspace.configure(WorkspaceSettings.model_validate(payload),restart=restart)
+
+    @router.post("/workspace/{operation}")
+    async def run_workspace(operation:str,payload:dict[str,Any]):
+        return await target.workspace.owner(operation,payload)
 
     @router.get("/ping")
     async def ping() -> dict[str, Any]:
@@ -156,6 +170,7 @@ def create_app(container: Container | None = None) -> FastAPI:
             "status": "ok",
             "time": utcnow(),
             "automations": await target.automations.metrics(),
+            "workspace": await target.db.run(summary),
             "uptime_seconds": max(
                 0, int((datetime.now(UTC) - target.started_at).total_seconds())
             ),
@@ -1311,6 +1326,10 @@ def create_app(container: Container | None = None) -> FastAPI:
         try:
             safety = await target.storage.restore(Path(value.path), confirmed=value.confirmed)
             await target.db.initialize()
+            await target.db.execute("UPDATE autonomy_settings SET stopped=1")
+            await target.db.execute("UPDATE assignments SET status='paused' WHERE status='ready' AND background=1")
+            target.agent_engine._initialized=False
+            await target.agent_engine.initialize()
             # A snapshot can predate a completed action or a Telegram acknowledgement.
             await target.db.execute("UPDATE automations SET status='attention',resume_at=NULL WHERE status IN ('active','paused')")
             await target.db.execute("UPDATE automation_runs SET status='interrupted' WHERE status='queued'")

@@ -66,6 +66,7 @@ class ProactiveEngine:
         self.sources = Sources(core)
         self.notifications = Notifications(core)
         self.running = {}
+        self.workspace = None
         self.lock = asyncio.Lock()
         self.last_cleanup = None
         self.stopping = False
@@ -360,6 +361,9 @@ class ProactiveEngine:
             )
 
         await self.db.run(recover)
+        if self.workspace:
+            from .workspace_plan import recover as recover_assignments
+            await self.db.run(recover_assignments)
 
     async def cancel_all(self):
         async with self.lock:
@@ -469,7 +473,7 @@ class ProactiveEngine:
                 return
             opts = await self.options()
             now = self.clock()
-            if not opts.enabled:
+            if not opts.enabled or await self.db.fetch_one("SELECT 1 FROM autonomy_settings WHERE stopped=1"):
                 return
             await self.notifications.dispatch(now, opts)
             if opts.start != opts.end and not window(
@@ -489,6 +493,8 @@ class ProactiveEngine:
                 )
                 self.running[aid] = task
                 task.add_done_callback(lambda t, key=aid: self.running.pop(key, None))
+            if self.workspace and sum(t.get_name()=="network" for t in self.running.values())<opts.network:
+                await self.workspace.schedule()
             if jobs:
                 await asyncio.sleep(0)
 

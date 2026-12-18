@@ -14,6 +14,7 @@ from typing import Any
 
 import yaml
 
+from . import workspace_models as workspace
 from .attachment_api import NAMES
 from .automation_catalog import READS, SKILLS, WRITES
 from .config import AppSettings
@@ -46,6 +47,11 @@ BASE_PROMPT = (
 
 
 BUILTIN_AGENTS: dict[str, dict[str, Any]] = {
+    "workspace": {
+        "name":"Personal Workspace","description":"Цели, этапы, исследования и выбор владельца",
+        "system_prompt":BASE_PROMPT+" Propose goals only. Never infer permission. Separate evidence and recommendations from owner decisions.",
+        "tools":[*workspace.READ,*workspace.WRITE],"skills":workspace.SKILLS+["task-decomposition","source-attribution","knowledge-consolidation"],
+    },
     "automation": {
         "name":"Automation Agent","description":"Расписания, проверки и сводки",
         "system_prompt":BASE_PROMPT+" Find by name. Explain the schedule, sources, conditions and recipients before requesting approval. Never confirm your own actions.",
@@ -940,6 +946,11 @@ class AgentEngineStore:
     async def select_tools(self, agent: dict[str, Any], text: str) -> list[str]:
         """Return the smallest safe tool schema set for common deterministic intents."""
         allowed = list(agent.get("tools", []))
+        if agent.get("id")=="workspace":
+            for word,group in (("цель","goal"),("цел","goal"),("решен","decision"),("исслед","research"),("проект","project"),("инициатив","initiative"),("предложен","initiative")):
+                if word in text.casefold():
+                    return [name for name in allowed if group in name][:5]
+            return [n for n in allowed if "assignment" in n][:6]
         if agent.get("id")=="automation":
             return [name for name in allowed if name in READS+WRITES]
         allowed=[n for n in allowed if n not in NAMES]

@@ -516,6 +516,7 @@ class DashboardPage(BasePage):
         self.layout.addLayout(grid)
         self.proactive = QLabel()
         self.proactive.setWordWrap(True)
+        self.proactive.setTextFormat(Qt.TextFormat.PlainText)
         self.layout.addWidget(self.proactive)
         section = QLabel("Ресурсы")
         section.setObjectName("sectionTitle")
@@ -595,6 +596,8 @@ class DashboardPage(BasePage):
         )
         if stats := data.get("automations"):
             self.proactive.setText(f"Автоматизации · {stats['active']} активны   ·   ближайший запуск {local_datetime(stats['upcoming'])}   ·   сегодня {stats['completed']} выполнено, {stats['failed']} ошибок   ·   в очереди {stats['pending']} заданий, {stats['notifications']} уведомлений   ·   LLM {stats['calls']} вызовов / {stats['tokens']} токенов   ·   {stats['duration_ms']/1000:.1f} с")
+        if data.get("workspace"):
+            self.proactive.setText(self.proactive.text()+"\n"+"   •   ".join(data["workspace"].splitlines()))
         llm = data.get("llm", {})
         self.metrics["runtime"].set_value(
             "Доступен" if llm.get("available") else "Недоступен",
@@ -6213,6 +6216,7 @@ NAVIGATION = (
             ("assistant", "Ассистент", "assistant", False),
             ("inbox", "Входящие", "inbox", False),
             ("tasks", "Задачи", "tasks", False),
+            ("workspace", "Цели и поручения", "projects", False),
             ("memory", "Память", "memory", False),
             ("profile", "Персонализация", "agents", False),
             ("projects", "Проекты", "projects", False),
@@ -6391,6 +6395,7 @@ class MainWindow(QMainWindow):
     def _create_pages(self) -> dict[str, BasePage]:
         from .automation_ui import AutomationPage
         from .profile_ui import ProfilePage
+        from .workspace_ui import WorkspacePage
         theme, client = self.theme, self.client
         return {
             "overview": self.dashboard,
@@ -6399,6 +6404,7 @@ class MainWindow(QMainWindow):
             "tasks": TasksPage(client, theme),
             "memory": MemoryPage(client, theme),
             "profile": ProfilePage(client, theme),
+            "workspace": WorkspacePage(client, theme),
             "projects": ProjectsPage(client, theme),
             "calendar": CalendarPage(client, theme),
             "automations": AutomationPage(client,theme),

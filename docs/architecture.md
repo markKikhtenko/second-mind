@@ -140,3 +140,7 @@ The existing ChatService owns Personalization and Experience. Telegram first che
 4. The shared model lock, embedding cache, indexing worker and visual evidence limits remain in use. The experience table records fixed categories and timings, never raw arguments, prompts or exception messages. The existing diagnostic logs are separate. A generation check prevents in-flight runs from recreating experience after reset.
 
 See [owner controls](personalization.md), [storage](storage.md) and [evaluation](testing/v0.9.0.md).
+
+## Autonomous Intelligence Engine · 0.10
+
+The [execution model](autonomous-intelligence.md) covers goals, project views, bounded plans, evidence collection, reflection, notifications and owner controls. The new code lives inside Core and shares the existing SQLite database, scheduler, agent policies and model gate.

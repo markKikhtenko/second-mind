@@ -55,7 +55,7 @@ try {
         --hidden-import python_socks --collect-data certifi --collect-data tzdata `
         --add-data "src/second_mind/tessdata;second_mind/tessdata" `
         --add-data "$WheelRoot/tesserocr.libs;tesserocr.libs" --collect-all pypdfium2_raw `
-        --exclude-module faster_whisper --exclude-module ctranslate2 --exclude-module av `
+        --add-data "skills;skills" --exclude-module faster_whisper --exclude-module ctranslate2 --exclude-module av `
         --exclude-module onnxruntime --exclude-module tokenizers --exclude-module huggingface_hub `
         packaging/mcp_main.py
     if ($LASTEXITCODE -ne 0) { throw "MCP build failed with exit code $LASTEXITCODE" }

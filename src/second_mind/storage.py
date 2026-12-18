@@ -42,6 +42,9 @@ class StorageManager:
     TABLES = (
         "profile_entries",
         "profile_changes",
+        "goals", "goal_links", "goal_history", "project_milestones", "project_history",
+        "assignments","execution_steps","assignment_runs","initiatives","initiative_feedback",
+        "decisions","derived_summaries","autonomy_settings",
         "task_experience",
         "tasks",
         "memories",
