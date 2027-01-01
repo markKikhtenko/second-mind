@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import html
+import json
 import logging
 import random
 import re
@@ -26,12 +27,14 @@ from aiogram.exceptions import (
     TelegramRetryAfter,
     TelegramServerError,
 )
-from aiogram.types import BotCommand, Message
+from aiogram.types import BotCommand, CallbackQuery, Message
 
+from . import __version__
 from .config import AppSettings, SecretStore
 from .repositories import InboxRepository, TelegramOutboxRepository
 from .services import ChatService, DocumentService, SpeechService
 from .telegram_formatting import format_telegram_message
+from .telegram_ui import COMMANDS, DENIED, LIFETIME, STALE, Page, TelegramUI, intent, public, short
 
 MAX_DELIVERY_ATTEMPTS = 8
 NETWORK_RETRY_DELAYS = (2.0, 4.0, 8.0)
@@ -132,6 +135,7 @@ class TelegramGateway:
         self.dispatcher = Dispatcher()
         router = Router(name="second-mind")
         router.message.register(self._handle_message)
+        router.callback_query.register(self._handle_callback)
         self.dispatcher.include_router(router)
         await self.inbox.recover_interrupted_downloads()
         await self.outbox.recover_interrupted()
@@ -150,13 +154,7 @@ class TelegramGateway:
         self.delivery_wakeup.set()
         try:
             async with asyncio.timeout(10):
-                commands = [
-                    BotCommand(command="start", description="Начать работу"),
-                    BotCommand(command="help", description="Команды и примеры"),
-                    BotCommand(command="status", description="Состояние Second Mind"),
-                    BotCommand(command="cancel", description="Отменить активный запрос"),
-                    BotCommand(command="new", description="Начать новый диалог"),
-                ]
+                commands = [BotCommand(command=k, description=v) for k, v in COMMANDS.items()]
                 await self._network_operation(
                     "commands.register", lambda: self.bot.set_my_commands(commands)
                 )
@@ -238,14 +236,14 @@ class TelegramGateway:
         self.delivery_wakeup.set()
         return item
 
-    async def _system_command(
-        self, command_text: str, chat_id: int, user_id: int
-    ) -> str | None:
+    async def _system_command(self, command_text: str, chat_id: int, user_id: int) -> str | None:
         parts = command_text.strip().split(maxsplit=1)
         if not parts or not parts[0].startswith("/"):
             return None
         command = parts[0].split("@", 1)[0].casefold()
-        if command in {"/automations","/briefing","/notifications","/confirm","/deny","/automation"}:
+        if command in {"/automation", "/confirm", "/deny", "/подтвердить", "/отклонить"} or intent(
+            command
+        ):
             return None
         if command == "/start":
             return (
@@ -256,14 +254,12 @@ class TelegramGateway:
         if command == "/help":
             return (
                 "**Команды**\n"
-                "- /automations — задания, /briefing — сводка, /notifications — уведомления\n"
-                "- /status — состояние Core, модели и доставки\n"
-                "- /cancel — отменить текущий запрос\n"
-                "- /new — новый диалог без удаления долговременной памяти\n\n"
-                "После привязки ID на компьютере можно сказать «Отвечай короче», "
-                "«Что ты знаешь обо мне?» или «Забудь это».\n"
-                "Примеры: `Запомни, что роутер называется Порфирий` или "
-                "`Создай задачу позвонить завтра`."
+                + "\n".join(f"/{k} — {v}" for k, v in COMMANDS.items())
+                + (
+                    "\n\nПривяжите свой ID в профиле Desktop. Спросите «Что просрочено?» "
+                    "или откройте /briefing для поручений и инициатив. "
+                    "Для автоматизаций доступна /automation. Подтверждения — кнопками или /confirm и /deny с прежним кодом."
+                )
             )
         conversation_id = await self.outbox.conversation_id(str(chat_id))
         if command == "/new":
@@ -273,38 +269,59 @@ class TelegramGateway:
             cancelled = self.chat.cancel_conversation(conversation_id)
             return "Активный запрос отменён." if cancelled else "Активного запроса нет."
         if command == "/status":
-            llm = await self.chat.llm.health()
+            llm = {}
+            with suppress(Exception):
+                async with asyncio.timeout(4):
+                    llm = await self.chat.llm.health()
             metrics = await self.status_snapshot()
-            llm_status = "доступна" if llm.get("available") else "недоступна"
+            ui = TelegramUI(self.chat, user_id, conversation_id)
+            active = "нет доступа"
+            if await ui.owner() is not None:
+                with suppress(PermissionError):
+                    await ui.read("list_assignments")
+                    count = await ui.db.fetch_one(
+                        "SELECT count(*) AS n FROM assignments WHERE status NOT IN ('completed','cancelled','stale')"
+                    )
+                    active = str(count["n"])
+            model = llm.get("current_model") or self.settings.llm_model or "не выбрана"
             return (
-                "**Состояние Second Mind**\n"
-                "- Core: работает\n"
-                f"- Локальная модель: {llm_status}\n"
-                f"- Telegram API: {'доступен' if metrics.get('api_available') else 'нет подтверждения'}\n"
-                f"- Ответов в очереди: {metrics.get('queued', 0)}\n"
-                f"- Режим сети: {metrics.get('connection_mode')}"
+                f"**Second Mind v{__version__}**\nCore · работает\n"
+                f"Runtime · {'доступен' if llm.get('available') else 'недоступен'}\n"
+                f"Модель · {short(model)}\n"
+                f"Telegram · {'на связи' if metrics['api_available'] else 'нет подтверждения'}\n"
+                f"Активных поручений · {active}\n"
+                f"Доставка · в очереди {metrics['queued']}, ошибок {metrics['failed_deliveries']}"
             )
         if command.startswith("/"):
             return "Неизвестная команда. Используйте /help."
         return None
 
-    async def _typing(self, chat_id: int) -> None:
+    async def _typing(self, chat_id, progress):
         started = asyncio.get_running_loop().time()
-        notice_sent = False
+        shown = None
+        labels = {
+            "voice": "Распознаю голос…",
+            "processing": "Обрабатываю запрос…",
+            "search": "Ищу информацию…",
+            "action": "Выполняю действие…",
+        }
         while self.bot:
-            try:
+            with suppress(Exception):
                 await self.bot.send_chat_action(chat_id, ChatAction.TYPING)
-                if not notice_sent and asyncio.get_running_loop().time() - started >= 12:
-                    status = self.chat.status()
-                    message = (
-                        "Запрос принят и ожидает локальную модель."
-                        if status.get("llm_busy")
-                        else "Запрос принят, обработка продолжается."
-                    )
-                    await self.bot.send_message(chat_id, message)
-                    notice_sent = True
-            except Exception:
-                pass
+            stage = progress.get("stage")
+            if stage and stage != shown and asyncio.get_running_loop().time() - started >= 4:
+                text = labels[stage]
+                if progress.get("transcript"):
+                    text = "Распознано · " + short(progress["transcript"], 600) + "\n\n" + text
+                with suppress(Exception):
+                    if "edit" in progress:
+                        await self.bot.edit_message_text(
+                            text, chat_id=chat_id, message_id=progress["edit"]
+                        )
+                    else:
+                        sent = await self.bot.send_message(chat_id, text)
+                        progress["edit"] = sent.message_id
+                    shown = stage
             await asyncio.sleep(4)
 
     @staticmethod
@@ -321,9 +338,7 @@ class TelegramGateway:
             ),
         )
 
-    async def _network_operation(
-        self, stage: str, operation: Callable[[], Awaitable[T]]
-    ) -> T:
+    async def _network_operation(self, stage: str, operation: Callable[[], Awaitable[T]]) -> T:
         for attempt in range(1, len(NETWORK_RETRY_DELAYS) + 2):
             started = asyncio.get_running_loop().time()
             logger.info("telegram_api stage=%s attempt=%d status=started", stage, attempt)
@@ -374,16 +389,14 @@ class TelegramGateway:
                 await asyncio.sleep(delay)
         raise RuntimeError("unreachable Telegram retry state")
 
-    async def _download_attachment(
-        self, file_id: str, destination: Path, kind: str
-    ) -> None:
+    async def _download_attachment(self, file_id: str, destination: Path, kind: str) -> None:
         if not self.bot:
             raise RuntimeError("Telegram bot is stopped")
         bot = self.bot
         remote = await self._network_operation(
             f"{kind}.metadata", lambda: bot.get_file(file_id, request_timeout=30)
         )
-        if (remote.file_size or 0)>25*1024**2:
+        if (remote.file_size or 0) > 25 * 1024**2:
             raise ValueError("Файл больше 25 МиБ")
         if not remote.file_path:
             raise RuntimeError("Telegram returned no file path")
@@ -404,26 +417,141 @@ class TelegramGateway:
             destination.stat().st_size,
         )
 
+    async def _handle_callback(self, query: CallbackQuery) -> None:
+        message = query.message
+        user = query.from_user.id
+        claimed = None
+        if (
+            isinstance(message, Message)
+            and message.chat.type == ChatType.PRIVATE
+            and user == message.chat.id
+            and user in self.settings.telegram_allowed_user_ids
+            and not (message.forward_origin or message.via_bot or query.inline_message_id)
+            and re.fullmatch(r"[\w-]{22}", query.data or "", re.ASCII)
+        ):
+            ui = TelegramUI(self.chat, user, await self.outbox.conversation_id(str(user)))
+            generation = await ui.owner()
+            if generation is not None:
+                # The last delivered chunk carries the keyboard. Bind the entire
+                # screen to one Inbox key, even if different buttons race.
+                row = await self.inbox.db.fetch_one(
+                    """
+                    SELECT i.id,json_extract(i.payload_json,'$.ui') AS ui
+                    FROM telegram_outbox o JOIN inbox i ON i.id=o.inbox_id
+                    WHERE o.status='delivered' AND o.chat_id=? AND o.recipient_id=?
+                    AND i.sender_id=? AND i.transport='telegram' AND o.created_at>=?
+                    AND json_extract(o.telegram_message_ids_json,'$[#-1]')=?
+                    ORDER BY o.rowid DESC LIMIT 1""",
+                    (
+                        str(user),
+                        str(user),
+                        str(user),
+                        (datetime.now(UTC) - LIFETIME).isoformat(),
+                        message.message_id,
+                    ),
+                )
+                screen = json.loads(row["ui"]) if row and row["ui"] else {}
+                if (
+                    screen.get("generation") == generation
+                    and screen.get("conversation") == ui.conversation
+                    and screen.get("expires", "") > self._now()
+                    and query.data in screen.get("actions", {})
+                ):
+                    item, created = await self.inbox.enqueue(
+                        "telegram",
+                        "button:" + row["id"],
+                        str(user),
+                        dict(
+                            chat_id=user,
+                            edit=message.message_id,
+                            callback=screen["actions"][query.data],
+                            generation=generation,
+                            conversation=ui.conversation,
+                            expires=screen["expires"],
+                        ),
+                    )
+                    if created:
+                        claimed = await self.inbox.claim_processing(item["id"])
+        with suppress(Exception):
+            async with asyncio.timeout(2):
+                await self.bot.answer_callback_query(query.id, text=None if claimed else STALE)
+        if claimed:
+            await self._process_incoming(claimed)
+
+    async def _respond(self, item, ui, text, attachment_ids, progress):
+        payload = item["payload"]
+        action = payload.get("callback")
+        view = None if attachment_ids else intent(text)
+        command, _, key = text.strip().partition(" ")
+        command = command.split("@")[0].casefold()
+        if command in ("/confirm", "/deny", "/подтвердить", "/отклонить") and not attachment_ids:
+            action = dict(approval=key.strip(), confirm=command in ("/confirm", "/подтвердить"))
+        if view or action:
+            if await ui.owner() is None:
+                return Page(DENIED)
+            if action:
+                if "approval" in action:
+                    return await ui.resolve(action)
+                return await ui.render(action)
+            return await ui.render(dict(view=view))
+        if not text:
+            return Page("Поддерживаются текст, голос, изображения и документы.")
+        result = await self.chat.reply(
+            text,
+            conversation_id=ui.conversation,
+            transport="telegram",
+            user_id=ui.user,
+            attachment_ids=attachment_ids,
+            external_id=str(item["external_id"]),
+            progress=lambda stage: progress.update(stage=stage),
+        )
+        return await ui.reply(result)
+
+    async def _finish(self, item, ui, page, generation, edit):
+        item_id = item["id"]
+        if page.rows and generation is None:
+            page = Page(DENIED)
+        if page.rows or edit or generation is not None:
+            screen = dict(
+                rows=page.rows,
+                actions=page.actions,
+                edit=edit,
+                conversation=ui.conversation,
+                generation=generation,
+                expires=(datetime.now(UTC) + LIFETIME).isoformat(),
+            )
+            await self.inbox.db.execute(
+                "UPDATE inbox SET payload_json=json_set(payload_json,'$.ui',json(?)) WHERE id=?",
+                (json.dumps(screen, ensure_ascii=False), item_id),
+            )
+        await self.inbox.mark_processing_stage(item_id, "completed", "completed")
+        await self._queue_response(item_id, int(ui.user), int(ui.user), public(page.text))
+
     async def _handle_message(self, message: Message) -> None:
         if not self._allowed(message):
             return
         assert message.from_user is not None
         external_id = f"{message.chat.id}:{message.message_id}"
         if message.media_group_id:
-            external_id=f"{message.chat.id}:album:{message.media_group_id}"
+            external_id = f"{message.chat.id}:album:{message.media_group_id}"
         item, created = await self.inbox.enqueue(
             "telegram",
             external_id,
             str(message.from_user.id),
             {
                 "chat_id": message.chat.id,
-                "message_id":message.message_id,"group":message.media_group_id,
+                "message_id": message.message_id,
+                "group": message.media_group_id,
                 "text": message.text or message.caption,
                 "forwarded": bool(message.forward_origin or message.via_bot),
                 "has_voice": message.voice is not None,
                 "has_photo": bool(message.photo),
                 "has_document": message.document is not None,
-                "voice_file_id": message.voice.file_id if message.voice else message.audio.file_id if message.audio else None,
+                "voice_file_id": message.voice.file_id
+                if message.voice
+                else message.audio.file_id
+                if message.audio
+                else None,
                 "photo_file_id": message.photo[-1].file_id if message.photo else None,
                 "document_file_id": message.document.file_id if message.document else None,
                 "document_file_name": message.document.file_name if message.document else None,
@@ -449,6 +577,9 @@ class TelegramGateway:
             await self.inbox.mark_processing_stage(item_id, "failed", "authorization")
             return
         stage = "received"
+        progress = {}
+        generation = None
+        transcript = ""
         typing_task: asyncio.Task[Any] | None = None
         logger.info(
             "telegram_message inbox_id=%s stage=processing status=started attempt=%s",
@@ -459,22 +590,36 @@ class TelegramGateway:
             text = str(payload.get("text") or "")
             if payload.get("forwarded"):
                 await self.inbox.mark_processing_stage(item_id, "completed", "completed")
-                await self._queue_response(item_id,chat_id,user_id,
-                    "Пересланное сообщение не выполняю. Укажите своё поручение отдельно.")
+                await self._queue_response(
+                    item_id,
+                    chat_id,
+                    user_id,
+                    "Пересланное сообщение не выполняю. Укажите своё поручение отдельно.",
+                )
                 return
             if text.strip().startswith("/"):
                 await self.inbox.mark_processing_stage(item_id, "processing", "inference")
                 stage = "inference"
                 system_answer = await self._system_command(text, chat_id, user_id)
                 if system_answer is not None:
-                    await self.inbox.mark_processing_stage(
-                        item_id, "completed", "completed"
-                    )
+                    await self.inbox.mark_processing_stage(item_id, "completed", "completed")
                     await self._queue_response(item_id, chat_id, user_id, system_answer)
                     return
-            typing_task = asyncio.create_task(self._typing(chat_id))
-            attachment_ids=[]
+            if "callback" not in payload:
+                progress["stage"] = "processing"
+                typing_task = asyncio.create_task(self._typing(chat_id, progress))
+            attachment_ids = []
             conversation_id = await self.outbox.conversation_id(str(chat_id))
+            ui = TelegramUI(self.chat, user_id, conversation_id)
+            generation = await ui.owner()
+            if "callback" in payload and (
+                generation is None
+                or generation != payload["generation"]
+                or conversation_id != payload["conversation"]
+                or payload["expires"] <= self._now()
+            ):
+                await self.inbox.mark_processing_stage(item_id, "failed", "authorization")
+                return
             with tempfile.TemporaryDirectory(prefix="second-mind-") as temp_dir:
                 temp_path = Path(temp_dir)
                 if payload.get("voice_file_id"):
@@ -486,49 +631,65 @@ class TelegramGateway:
                     )
                     stage = "transcribe"
                     await self.inbox.mark_processing_stage(item_id, "processing", stage)
-                    logger.info("telegram_message inbox_id=%s stage=transcribe status=started", item_id)
+                    logger.info(
+                        "telegram_message inbox_id=%s stage=transcribe status=started", item_id
+                    )
+                    progress["stage"] = "voice"
                     transcription = await self.speech.transcribe(voice_path)
+                    progress["stage"] = "processing"
+                    if self.settings.telegram_show_transcript:
+                        transcript = transcription["text"]
+                        progress["transcript"] = transcript
                     text = transcription["text"]
                     logger.info(
                         "telegram_message inbox_id=%s stage=transcribe status=succeeded language=%s",
                         item_id,
                         transcription.get("language"),
                     )
-                parts=payload.get("album") or [payload]
-                if len(parts)>self.settings.multimodal.max_images:
+                parts = payload.get("album") or [payload]
+                if len(parts) > self.settings.multimodal.max_images:
                     raise ValueError("Превышено ограничение количества вложений")
-                for i,part in enumerate(sorted(parts,key=lambda p:p.get("message_id",0))):
-                    file_id=part.get("photo_file_id") or part.get("document_file_id")
+                for i, part in enumerate(sorted(parts, key=lambda p: p.get("message_id", 0))):
+                    file_id = part.get("photo_file_id") or part.get("document_file_id")
                     if not file_id:
                         continue
-                    stage="download"
-                    await self.inbox.mark_processing_stage(item_id,"processing",stage)
-                    path=temp_path/f"file-{i}"
-                    await self._download_attachment(str(file_id),path,"photo" if part.get("photo_file_id") else "document")
-                    name=part.get("document_file_name") or f"photo-{i+1}.jpg"
-                    receipt=await self.chat.attachments.receive(name,path.read_bytes(),"telegram",
-                         f"{chat_id}:{part.get('message_id',item['external_id'])}",conversation_id)
+                    stage = "download"
+                    await self.inbox.mark_processing_stage(item_id, "processing", stage)
+                    path = temp_path / f"file-{i}"
+                    await self._download_attachment(
+                        str(file_id), path, "photo" if part.get("photo_file_id") else "document"
+                    )
+                    name = part.get("document_file_name") or f"photo-{i + 1}.jpg"
+                    receipt = await self.chat.attachments.receive(
+                        name,
+                        path.read_bytes(),
+                        "telegram",
+                        f"{chat_id}:{part.get('message_id', item['external_id'])}",
+                        conversation_id,
+                    )
                     attachment_ids.append(receipt["id"])
-                    text=text or "Проанализируй вложения. Укажи видимые данные и неопределённости."
+                    text = (
+                        text or "Проанализируй вложения. Укажи видимые данные и неопределённости."
+                    )
             stage = "inference"
             await self.inbox.mark_processing_stage(item_id, "processing", stage)
-            if not text:
-                answer = "Поддерживаются текст, голос, изображения и документы."
-            else:
-                conversation_id = await self.outbox.conversation_id(str(chat_id))
-                result = await self.chat.reply(
-                    text,
-                    conversation_id=conversation_id,
-                    transport="telegram",
-                    user_id=str(user_id),
-                    attachment_ids=attachment_ids,
-                    external_id=str(item["external_id"]),
+            try:
+                page = await self._respond(item, ui, text, attachment_ids, progress)
+            except PermissionError:
+                page = Page(DENIED)
+            except ValueError:
+                page = Page(
+                    STALE if "callback" in payload else "Проверьте запрос или откройте /help."
                 )
-                answer = result.text
-            # Processing is committed before delivery. A delivery failure cannot
-            # make the incoming update eligible for inference again.
-            await self.inbox.mark_processing_stage(item_id, "completed", "completed")
-            await self._queue_response(item_id, chat_id, user_id, answer)
+            if transcript:
+                page.text = "**Распознано**\n" + transcript + "\n\n" + page.text
+            if typing_task:
+                typing_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await typing_task
+            await self._finish(
+                item, ui, page, generation, payload.get("edit") or progress.get("edit")
+            )
             logger.info("telegram_message inbox_id=%s stage=processing status=completed", item_id)
         except asyncio.CancelledError:
             if stage in {"received", "download", "transcribe"}:
@@ -540,10 +701,8 @@ class TelegramGateway:
                     self._now(),
                 )
             else:
-                await self.inbox.mark_processing_stage(
-                    item_id, "cancelled", stage, "cancelled"
-                )
-                await self._queue_response(item_id, chat_id, user_id, "Запрос отменён.")
+                await self.inbox.mark_processing_stage(item_id, "cancelled", stage, "cancelled")
+                await self._failure_response(item, progress, generation, "Запрос отменён.")
             raise
         except Exception as exc:
             error = self._safe_error(exc)
@@ -578,12 +737,35 @@ class TelegramGateway:
                 if exc.__class__.__name__ == "LLMUnavailable"
                 else "Не удалось обработать запрос. Подробности сохранены в журнале диагностики."
             )
-            await self._queue_response(item_id, chat_id, user_id, user_message)
+            await self._failure_response(item, progress, generation, user_message)
         finally:
             if typing_task:
                 typing_task.cancel()
                 with suppress(asyncio.CancelledError):
                     await typing_task
+
+    async def _failure_response(self, item, progress, generation, text):
+        payload = item["payload"]
+        edit = payload.get("edit") or progress.get("edit")
+        if edit:
+            await self.inbox.db.execute(
+                "UPDATE inbox SET payload_json=json_set(payload_json,'$.ui',json(?)) WHERE id=?",
+                (
+                    json.dumps(
+                        dict(
+                            edit=edit,
+                            generation=generation,
+                            conversation=payload.get("conversation"),
+                        )
+                    ),
+                    item["id"],
+                ),
+            )
+        if progress.get("transcript"):
+            text = "**Распознано**\n" + progress["transcript"] + "\n\n" + text
+        await self._queue_response(
+            item["id"], payload["chat_id"], int(item["sender_id"]), public(text)
+        )
 
     async def _inbound_loop(self) -> None:
         while True:
@@ -612,34 +794,79 @@ class TelegramGateway:
     def _plain_html(value: str) -> str:
         return html.unescape(re.sub(r"<[^>]+>", "", value))
 
+    async def _deliver_chunk(self, chat_id, text, parse_mode, markup, edit):
+        if edit:
+            try:
+                await self.bot.edit_message_text(
+                    text,
+                    chat_id=chat_id,
+                    message_id=edit,
+                    parse_mode=parse_mode,
+                    reply_markup=markup,
+                )
+                return edit
+            except (TelegramBadRequest, TelegramNotFound) as exc:
+                error = str(exc).casefold()
+                if "message is not modified" in error:
+                    return edit
+                if parse_mode and "pars" in error:
+                    return await self._deliver_chunk(
+                        chat_id, self._plain_html(text), None, markup, edit
+                    )
+                if (
+                    not isinstance(exc, TelegramNotFound)
+                    and "not found" not in error
+                    and "can't be edited" not in error
+                ):
+                    raise
+        try:
+            sent = await self.bot.send_message(
+                chat_id, text, parse_mode=parse_mode, reply_markup=markup
+            )
+        except TelegramBadRequest as exc:
+            if not parse_mode or "pars" not in str(exc).casefold():
+                raise
+            sent = await self.bot.send_message(
+                chat_id, self._plain_html(text), parse_mode=None, reply_markup=markup
+            )
+        return sent.message_id
+
     async def _send_item(self, item: dict[str, Any]) -> None:
-        if int(item["chat_id"]) not in self.settings.telegram_allowed_user_ids:
+        if int(item["chat_id"]) not in self.settings.telegram_allowed_user_ids or str(
+            item["chat_id"]
+        ) != str(item["recipient_id"]):
             raise PermissionError("Получатель уведомлений больше не разрешён")
         if not self.bot:
             raise RuntimeError("Telegram bot is stopped")
-        chunks = format_telegram_message(str(item["markdown_text"]))
-        delivered_chunks = int(item.get("delivered_chunks") or 0)
-        logger.info(
-            "telegram_delivery outbox_id=%s attempt=%s status=started "
-            "chunks_total=%d chunks_confirmed=%d",
-            item["id"],
-            item.get("attempts"),
-            len(chunks),
-            delivered_chunks,
+        chat_id = int(item["chat_id"])
+        screen = {}
+        if item.get("inbox_id"):
+            row = await self.inbox.db.fetch_one(
+                "SELECT json_extract(payload_json,'$.ui') AS ui FROM inbox WHERE id=?",
+                (item["inbox_id"],),
+            )
+            if row and row["ui"]:
+                screen = json.loads(row["ui"])
+        if str(item["id"]).startswith("automation:workspace:"):
+            owner = await self.chat.profile.state()
+            if not self.chat.profile.authorized(owner, "telegram", str(chat_id)):
+                raise PermissionError("Привязка Telegram изменилась")
+        if screen.get("generation") is not None:
+            ui = TelegramUI(self.chat, chat_id, screen["conversation"])
+            if await ui.owner() != screen["generation"]:
+                raise PermissionError("Привязка Telegram изменилась")
+        keyboard = (
+            Page.keyboard(screen.get("rows")) if screen.get("expires", "") > self._now() else None
         )
-        for chunk in chunks[delivered_chunks:]:
-            try:
-                sent = await self.bot.send_message(
-                    int(item["chat_id"]), chunk.text, parse_mode=chunk.parse_mode
-                )
-            except TelegramBadRequest as exc:
-                if chunk.parse_mode and "pars" in str(exc).casefold():
-                    sent = await self.bot.send_message(
-                        int(item["chat_id"]), self._plain_html(chunk.text), parse_mode=None
-                    )
-                else:
-                    raise
-            await self.outbox.record_chunk(item["id"], sent.message_id)
+        chunks = format_telegram_message(public(str(item["markdown_text"])))
+        delivered_chunks = int(item.get("delivered_chunks") or 0)
+        for index, chunk in enumerate(chunks[delivered_chunks:], delivered_chunks):
+            markup = keyboard if index == len(chunks) - 1 else None
+            edit = screen.get("edit") if not index else None
+            message_id = await self._deliver_chunk(
+                chat_id, chunk.text, chunk.parse_mode, markup, edit
+            )
+            await self.outbox.record_chunk(item["id"], message_id)
             delivered_chunks += 1
             logger.info(
                 "telegram_delivery outbox_id=%s status=chunk_confirmed chunk=%d/%d",
@@ -682,15 +909,25 @@ class TelegramGateway:
                 await self._send_item(item)
             except asyncio.CancelledError:
                 await self.outbox.failed(
-                    item["id"], "Gateway stopped during delivery", next_attempt_at=None if str(item["id"]).startswith("automation:") else self._now()
+                    item["id"],
+                    "Gateway stopped during delivery",
+                    next_attempt_at=None
+                    if str(item["id"]).startswith("automation:")
+                    else self._now(),
                 )
                 raise
             except Exception as exc:
                 attempts = int(item.get("attempts") or 1)
                 delay = self._retry_delay(exc, attempts)
-                if str(item["id"]).startswith("automation:") and isinstance(exc,(TimeoutError,TelegramNetworkError)):
+                if str(item["id"]).startswith("automation:") and isinstance(
+                    exc, (TimeoutError, TelegramNetworkError)
+                ):
                     # The remote API may have accepted the message. Require an explicit retry.
-                    await self.outbox.failed(item["id"], "Нет подтверждения Telegram. Перед повтором проверьте чат.",next_attempt_at=None)
+                    await self.outbox.failed(
+                        item["id"],
+                        "Нет подтверждения Telegram. Перед повтором проверьте чат.",
+                        next_attempt_at=None,
+                    )
                     continue
                 if attempts >= MAX_DELIVERY_ATTEMPTS:
                     delay = None
@@ -701,13 +938,10 @@ class TelegramGateway:
                 )
                 safe_error = self._safe_error(exc)
                 self.last_error = safe_error
-                await self.outbox.failed(
-                    item["id"], safe_error, next_attempt_at=next_attempt
-                )
+                await self.outbox.failed(item["id"], safe_error, next_attempt_at=next_attempt)
                 log = logger.warning if next_attempt is not None else logger.error
                 log(
-                    "telegram_delivery outbox_id=%s attempt=%d status=%s "
-                    "error_type=%s error=%s",
+                    "telegram_delivery outbox_id=%s attempt=%d status=%s error_type=%s error=%s",
                     item["id"],
                     attempts,
                     "retry_scheduled" if next_attempt is not None else "failed",

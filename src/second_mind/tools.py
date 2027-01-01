@@ -307,6 +307,8 @@ class ToolContext:
     conversation_id: str | None = None
     run_id: str | None = None
     dry_run: bool = False
+    progress: Callable[[str], None] | None = None
+    expected_version: str | None = None
     confirmed_action_id: str | None = None
     reference_datetime: datetime | None = None
     source_ref: str | None = None
@@ -668,7 +670,13 @@ class SystemTools:
             result = spec.handler(parsed, context)
             if not inspect.isawaitable(result):
                 raise RuntimeError("Tool handler must be async")
-            resolved = await asyncio.wait_for(result, timeout=timeout_seconds)
+            if context.progress:
+                context.progress("search" if spec.permission == "read" else "action")
+            try:
+                resolved = await asyncio.wait_for(result, timeout=timeout_seconds)
+            finally:
+                if context.progress:
+                    context.progress("processing")
         except (ValidationError, JSONSchemaValidationError) as exc:
             details = exc.errors() if isinstance(exc, ValidationError) else [str(exc)]
             resolved = {"ok": False, "error": "Invalid tool arguments", "details": details}
@@ -715,7 +723,7 @@ class SystemTools:
             result={"ok":result.get("ok")} if context.transport=="automation" or "automation" in name or name in getattr(self,"attachment_names",()) else result,
         )
 
-    async def approve(self, approval_id: str) -> dict[str, Any]:
+    async def approve(self, approval_id: str, *, expected_version: str | None = None) -> dict[str, Any]:
         if self.control is None:
             return {"ok": False, "error": "Approval store is unavailable"}
         approval = await self.control.get_approval(approval_id)
@@ -738,6 +746,7 @@ class SystemTools:
                 conversation_id=approval["conversation_id"],
                 run_id=approval["run_id"],
                 confirmed_action_id=approval_id,
+                expected_version=expected_version,
             ),
         )
 
@@ -785,7 +794,7 @@ class SystemTools:
                 "task": current,
                 "error": None,
             }
-        task = await self.tasks.update(task_id, TaskUpdate(**changes))
+        task = await self.tasks.update(task_id, TaskUpdate(**changes), expected_version=context.expected_version)
         return {"ok": task is not None, "task": task, "error": None if task else "Task not found"}
 
     async def _get_tasks(self, raw: BaseModel, context: ToolContext) -> dict[str, Any]:
@@ -801,7 +810,7 @@ class SystemTools:
 
     async def _complete_task(self, raw: BaseModel, context: ToolContext) -> dict[str, Any]:
         args = CompleteTaskArgs.model_validate(raw.model_dump())
-        task = await self.tasks.update(args.task_id, TaskUpdate(status="completed"))
+        task = await self.tasks.update(args.task_id, TaskUpdate(status="completed"), expected_version=context.expected_version)
         return {"ok": task is not None, "task": task, "error": None if task else "Task not found"}
 
     async def _save_memory(self, raw: BaseModel, context: ToolContext) -> dict[str, Any]:

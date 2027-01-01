@@ -214,6 +214,7 @@ class ToolEvent(BaseModel):
 
 
 class ChatResponse(BaseModel):
+    automation_approval: str | None = Field(None, exclude=True)
     feedback_available: bool = False
     conversation_id: str
     text: str
@@ -316,6 +317,7 @@ class SettingsPatch(BaseModel):
     memory_auto_save_mode: Literal["explicit", "conservative", "balanced", "extended"] | None = None
     memory_consolidation_enabled: bool | None = None
     memory_consolidation_batch_size: int | None = Field(default=None, ge=10, le=5_000)
+    telegram_show_transcript: bool | None = None
     telegram_enabled: bool | None = None
     telegram_allowed_user_ids: list[int] | None = None
     telegram_proxy_mode: Literal["direct", "http", "socks5"] | None = None

@@ -4,6 +4,16 @@ All notable changes follow Keep a Changelog. Versions use Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.10.3] - 2027-01-01
+
+### Telegram UX Improvements
+
+- Expanded the menu to 14 commands and added direct Russian queries for daily plans, overdue tasks, goals, projects and work in progress. Core can answer without model inference.
+- Added paginated inline keyboards for tasks, goals, assignments, initiatives and approvals. The gateway edits the current message and retries delivery through Outbox.
+- Bound single-use actions to the linked owner, conversation and delivered message. Core rechecks current data and tool permissions when handling actions and approvals. No database migration is required.
+- Added an optional voice transcript, one editable progress message and a shared Whisper loading lock. System status now shows the version, Runtime, model, Telegram, assignments and delivery queue.
+- Extended the Windows upgrade test to verify a disposable Telegram credential alongside existing settings, user data, autostart and desktop shortcut checks.
+
 ## [0.10.2] - 2027-01-01
 
 ### Workspace UX Improvements

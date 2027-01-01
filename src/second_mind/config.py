@@ -66,6 +66,7 @@ class AppSettings(BaseModel):
     memory_consolidation_enabled: bool = True
     memory_consolidation_batch_size: int = Field(default=100, ge=10, le=5_000)
     telegram_allowed_user_ids: list[int] = Field(default_factory=list)
+    telegram_show_transcript: bool = False
     telegram_enabled: bool = False
     telegram_proxy_mode: Literal["direct", "http", "socks5"] = "direct"
     telegram_proxy_host: str | None = Field(default=None, max_length=253)

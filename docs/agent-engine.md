@@ -50,7 +50,7 @@ Custom files are stored under `<data_dir>/skills/custom`. Edits of a built-in Sk
 - `confirm`: persist the exact tool name, validated arguments, agent, run, transport and user. Execution occurs only for the matching approval id.
 - `deny`: reject at the backend before the handler runs.
 
-Agent allowlists are checked before policy evaluation. Dry Run validates mutating calls and records the attempt without invoking the handler. An approval cannot be reused for different arguments or a different tool. Desktop uses the approvals view; Telegram accepts `/confirm <id>` and `/deny <id>` through the same chat service.
+Agent allowlists are checked before policy evaluation. Dry Run validates mutating calls and records the attempt without invoking the handler. An approval cannot be reused for different arguments or a different tool. Desktop uses the approvals view. [Telegram](telegram.md) shows confirmation buttons and accepts legacy `/confirm <id>` and `/deny <id>` commands in the original owner dialog.
 
 ## Resource behavior
 

@@ -84,6 +84,12 @@ class TaskRepository:
             (limit,),
         )
 
+    async def active(self) -> list[dict[str, Any]]:
+        return await self.db.fetch_all(
+            """SELECT * FROM tasks WHERE status IN ('open','in_progress')
+               ORDER BY coalesce(due_date,due_at,'9999'),priority DESC,created_at DESC,id"""
+        )
+
     @staticmethod
     def _search_tokens(value: str) -> list[str]:
         return re.findall(r"[\w-]+", value.casefold(), flags=re.UNICODE)
@@ -143,7 +149,7 @@ class TaskRepository:
             )[:limit]
         ]
 
-    async def update(self, task_id: str, value: TaskUpdate) -> dict[str, Any] | None:
+    async def update(self, task_id: str, value: TaskUpdate, *, expected_version: str | None = None) -> dict[str, Any] | None:
         changes = value.model_dump(exclude_unset=True)
         allowed = {
             "title",
@@ -165,9 +171,13 @@ class TaskRepository:
             return await self.get(task_id)
         changes["updated_at"] = utcnow()
         assignments = ",".join(f"{key}=?" for key in changes)
-        await self.db.execute(
-            f"UPDATE tasks SET {assignments} WHERE id=?", (*changes.values(), task_id)
-        )
+        sql = f"UPDATE tasks SET {assignments} WHERE id=?"
+        params = (*changes.values(), task_id)
+        if expected_version:
+            sql += " AND updated_at=? AND status IN ('open','in_progress')"
+            params += (expected_version,)
+        if not await self.db.execute(sql, params):
+            return None
         return await self.get(task_id)
 
     async def delete(self, task_id: str) -> bool:
@@ -986,6 +996,7 @@ class TelegramOutboxRepository:
         outbox_id, now = new_id(), utcnow()
 
         def insert(connection: sqlite3.Connection) -> str:
+            connection.execute("BEGIN IMMEDIATE")
             if inbox_id:
                 existing = connection.execute(
                     "SELECT id FROM telegram_outbox WHERE inbox_id=? ORDER BY created_at LIMIT 1",

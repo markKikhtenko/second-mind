@@ -151,6 +151,7 @@ def test_telegram_proxy_settings_keep_credentials_out_of_config(container: Conta
                 "telegram_proxy_mode": "socks5",
                 "telegram_proxy_host": "127.0.0.1",
                 "telegram_proxy_port": 1080,
+                "telegram_show_transcript": True,
                 "telegram_proxy_username": "proxy-user",
                 "telegram_proxy_password": "proxy-password",
             },
@@ -166,6 +167,7 @@ def test_telegram_proxy_settings_keep_credentials_out_of_config(container: Conta
 
     assert changed.status_code == 200
     assert changed.json()["telegram_proxy_mode"] == "socks5"
+    assert container.config_manager.load().telegram_show_transcript is True
     assert changed.json()["telegram_proxy_username_configured"] is True
     assert changed.json()["telegram_proxy_password_configured"] is True
     assert direct.status_code == 200

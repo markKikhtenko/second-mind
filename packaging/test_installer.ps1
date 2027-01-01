@@ -243,6 +243,11 @@ try {
             -ContentType "application/json" -Body '{"category":"style","kind":"preference","value":"Concise answers","confirm":true}'
         Invoke-RestMethod -Method Patch -Uri "$ApiBaseUrl/api/settings" `
             -ContentType "application/json" -Body '{"setup_completed":true,"llm_model":"upgrade-marker","llm_warmup_on_start":false,"telegram_allowed_user_ids":[123456]}' | Out-Null
+        if ($TestShortcutIdentity) {
+            # Only the disposable Actions runner may write a Credential Manager fixture.
+            Invoke-RestMethod -Method Patch -Uri "$ApiBaseUrl/api/settings" `
+                -ContentType "application/json" -Body '{"telegram_token":"upgrade-test-placeholder"}' | Out-Null
+        }
         $UpgradeDatabase = Join-Path $UpgradeData "second-mind.db"
         if (-not (Test-Path -LiteralPath $UpgradeDatabase)) {
             throw "Previous version did not create its database in the isolated profile."
@@ -292,6 +297,11 @@ try {
         }
         $tasks = Invoke-RestMethod -Uri "$ApiBaseUrl/api/tasks"
         $settings = Invoke-RestMethod -Uri "$ApiBaseUrl/api/settings"
+        if ($TestShortcutIdentity) {
+            if (-not $settings.telegram_token_configured) { throw "Telegram token was lost." }
+            & .\.venv\Scripts\python.exe -c "import keyring; assert keyring.get_password('SecondMind', 'telegram_bot_token') == 'upgrade-test-placeholder'"
+            if ($LASTEXITCODE -ne 0) { throw "Telegram credential changed during upgrade." }
+        }
         if (-not ($tasks.title -contains "upgrade-preservation-marker")) {
             throw "Upgrade did not preserve the database."
         }

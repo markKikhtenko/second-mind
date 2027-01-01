@@ -41,6 +41,7 @@ flowchart LR
 - `desktop.py`: design-system based GUI, setup wizard, tray lifecycle and operational screens.
 - `ui_theme.py`: theme tokens, scalable SVG icons and reusable visual components.
 - `telegram_gateway.py`: private-chat allowlist, commands, media ingestion, proxy session and durable delivery worker.
+- `telegram_ui.py` renders owner views and builds one-use keyboards. The Inbox payload stores action state. Callback queries must match the delivered Outbox message, current dialog and linked owner.
 - `telegram_formatting.py`: untrusted Markdown to safe Telegram HTML and tag-aware message splitting.
 - `llm.py`: supported LM Studio API adapter.
 - `agent_engine.py`: persistent agent/Skill registry, routing, bounded context, policies, approvals and run traces.

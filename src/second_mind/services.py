@@ -238,6 +238,7 @@ class ChatService:
         dry_run: bool = False,
         agent_id: str | None = None,
         skill_ids: list[str] | None = None,
+        progress=None,
     ) -> ChatResponse:
         started = time.perf_counter()
         reference_datetime = self.clock()
@@ -287,10 +288,11 @@ class ChatService:
                 text, transport, conversation_id, user_id
             )
             if answer is not None:
+                preview, approval = answer if isinstance(answer, tuple) else (answer, None)
                 await self.conversations.add_message(
-                    conversation_id, "assistant", answer, transport
+                    conversation_id, "assistant", preview, transport
                 )
-                return ChatResponse(conversation_id=conversation_id, text=answer)
+                return ChatResponse(conversation_id=conversation_id, text=preview, automation_approval=approval)
         command_result = (
             await self._command(text, transport, conversation_id)
             if not dry_run and not evidence
@@ -389,6 +391,8 @@ class ChatService:
             and agent["memory_policy"] != "none"
             and (evidence or self.memory_engine.should_retrieve(text))
         ):
+            if progress:
+                progress("search")
             retrieval = await self.memory_engine.retrieve(
                 text,
                 transient=(
@@ -402,6 +406,8 @@ class ChatService:
                 ),
                 conversation_id=conversation_id,
             )
+            if progress:
+                progress("processing")
             self._run_retrievals[run_id] = retrieval
             await trace.add(
                 "retrieval",
@@ -452,6 +458,7 @@ class ChatService:
             dry_run=dry_run,
             reference_datetime=reference_datetime,
             source_ref=external_id or conversation_id,
+            progress=progress,
         )
         attempts = [0]
         outcome = "success"
@@ -1121,11 +1128,16 @@ class ChatService:
 class SpeechService:
     def __init__(self, settings: AppSettings) -> None:
         self.settings = settings
+        self._load_lock = asyncio.Lock()
         self._model: Any = None
         self._loading = False
         self._error: str | None = None
 
     async def load(self) -> None:
+        async with self._load_lock:
+            await self._load_once()
+
+    async def _load_once(self) -> None:
         if self._model is not None:
             return
         self._loading = True

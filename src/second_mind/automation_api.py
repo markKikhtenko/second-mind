@@ -273,7 +273,6 @@ class AutomationCommands:
             approval = await self.core.agent_engine.get_approval(text.partition(" ")[2].strip())
             if (
                 approval
-                and (approval["tool_name"] in WRITES or approval["tool_name"] in getattr(self.core.tools,"workspace_names",()))
                 and transport == "telegram"
                 and (
                     approval["transport"] != transport
@@ -433,7 +432,7 @@ class AutomationCommands:
                     f"{LABELS[c.source]} {c.endpoint or c.tool} · {ACTIONS[c.action]} · {c.mode}\n"
                     f"{', '.join(c.channels)} {c.recipient}\n{args.get('until', '')}\n"
                     f"Подтвердить /confirm {key}\nОтклонить /deny {key}"
-                )
+                ), key
             return "Проверьте разрешения Automation Agent."
         except RuleError as exc:
             return str(exc)

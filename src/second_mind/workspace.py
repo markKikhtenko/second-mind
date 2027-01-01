@@ -176,7 +176,7 @@ class Workspace:
                         raise RuleError("Нет доступа к памяти")
                 if op in m.WRITE and not ctx.confirmed_action_id and not ctx.owner_action:
                     raise RuleError("Нужно подтверждение владельца")
-                return {"ok": True, "result": await self.invoke(op, args)}
+                return {"ok": True, "result": await self.invoke(op, args, expected_version=ctx.expected_version)}
 
             core.tools._add(
                 name, name.replace("_", " "), schema, handle, "write" if name in m.WRITE else "read"
@@ -336,7 +336,7 @@ class Workspace:
         self.engine.running["workspace"] = task
         task.add_done_callback(lambda _: self.engine.running.pop("workspace", None))
 
-    async def invoke(self, name, a, automatic=False):
+    async def invoke(self, name, a, automatic=False, *, expected_version=None):
         if name == "stop_background_activity":
             return await self.halt()
         st = await self.db.run(state)
@@ -373,6 +373,12 @@ class Workspace:
 
         def execute(c):
             c.execute("BEGIN IMMEDIATE" if name in m.WRITE else "BEGIN")
+            if (expected_version and name.endswith("_assignment")
+                    and one(c, "SELECT updated_at FROM assignments WHERE id=?", key)["updated_at"] != expected_version):
+                raise RuleError("Поручение изменилось")
+            if (expected_version and name.endswith("_initiative")
+                    and not any(r["id"] == key and dump(r) == expected_version for r in reflection.active(c))):
+                raise RuleError("Инициатива уже недоступна")
             if automatic and state(c)["stopped"]:
                 raise RuleError("Фон остановлен")
             if name == "get_workspace":
