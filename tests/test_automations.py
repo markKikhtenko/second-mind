@@ -61,6 +61,14 @@ def test_dst_and_weekend():
     assert next_time(config(schedule="weekdays"), NOW + timedelta(days=1)).weekday() == 0
 
 
+def test_cron_skips_missing_local_time_but_keeps_real_hour():
+    before = datetime(2026, 3, 8, tzinfo=UTC)
+    missing = config(timezone="America/New_York", schedule="cron", cron="30 2 * * *")
+    valid = config(timezone="America/New_York", schedule="cron", cron="30 3 * * *")
+    assert next_time(missing, before) == datetime(2026, 3, 9, 6, 30, tzinfo=UTC)
+    assert next_time(valid, before) == datetime(2026, 3, 8, 7, 30, tzinfo=UTC)
+
+
 @pytest.mark.parametrize(("policy", "size"), [("once", 1), ("skip", 0), ("limited", 3)])
 def test_missed(policy, size):
     slots, upcoming = due_slots(

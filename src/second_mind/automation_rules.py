@@ -246,11 +246,12 @@ def next_time(c, after):
             raise RuleError("Нет будущих запусков по расписанию")
         instant = candidate.astimezone(UTC)
         local = instant.astimezone(trigger.timezone)
-        # Skip nonexistent wall times and the repeated autumn hour.
+        # APScheduler 3.11.4 normalizes a missing 02:30 to 03:30 before
+        # returning it. Check the actual local time against the schedule.
         if (
             instant > after
             and not local.fold
-            and local.replace(tzinfo=None) == candidate.replace(tzinfo=None)
+            and all(field.get_next_value(local) == field.get_value(local) for field in trigger.fields)
         ):
             return instant
         cursor = max(cursor, instant) + timedelta(seconds=1)

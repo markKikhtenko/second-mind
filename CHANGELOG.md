@@ -16,6 +16,7 @@ All notable changes follow Keep a Changelog. Versions use Semantic Versioning.
 - The sidebar keeps the logo, collapse button and Core status visible in small windows. Navigation icons follow theme changes, and the tray can restore a minimized window.
 - Workspace actions use the correct icons. Goal and milestone dates use the local day-month-year format.
 - Partial goal edits preserve omitted fields and links. Explicitly clearing fields still works.
+- Scheduled runs skip missing local times during the spring clock change with APScheduler 3.11.4.
 
 ## [0.10.0] - 2026-12-18
 
