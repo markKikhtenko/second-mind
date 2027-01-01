@@ -245,7 +245,9 @@ class StatusPill(QLabel):
         self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
         self.set_status(text, tone)
 
-    def set_status(self, text: str, tone: str = "neutral", palette: Palette = DARK) -> None:
+    def set_status(
+        self, text: str, tone: str = "neutral", palette: Palette = DARK, *, size: int = 11
+    ) -> None:
         colors = {
             "success": (palette.success, palette.success_soft),
             "warning": (palette.warning, palette.warning_soft),
@@ -257,7 +259,7 @@ class StatusPill(QLabel):
         self.setText(text)
         self.setStyleSheet(
             f"QLabel {{ color:{foreground}; background:{background}; border-radius:9px; "
-            "padding:3px 8px; font-size:11px; font-weight:650; }"
+            f"padding:3px 8px; font-size:{size}px; font-weight:650; }}"
         )
 
 

@@ -3,7 +3,8 @@
 import json
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtGui import QPainter, QPen
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -19,7 +20,10 @@ from PySide6.QtWidgets import (
     QMenu,
     QMessageBox,
     QPlainTextEdit,
+    QProgressBar,
+    QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSpinBox,
     QSplitter,
     QTabBar,
@@ -29,8 +33,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .desktop import BasePage, local_datetime, local_due
-from .ui_theme import Card, MetricCard
+from .desktop import BasePage, human_status, local_datetime, local_due
+from .ui_theme import Card, StatusPill
 
 GOALS = {
     "proposed": "Предложена",
@@ -177,7 +181,203 @@ class Form(QDialog):
         return {key: fn() for key, fn in self.readers.items()}
 
 
+def label(text, *, muted=False):
+    widget = QLabel()
+    widget.setTextFormat(Qt.TextFormat.PlainText)
+    widget.setText(text)
+    widget.setWordWrap(True)
+    widget.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+    widget.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+    if muted:
+        widget.setProperty("role", "muted")
+    return widget
+
+
+class TaskCheck(QCheckBox):
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self.isChecked():
+            painter = QPainter(self)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setPen(QPen(Qt.GlobalColor.white, 2))
+            painter.translate(self.rect().center())
+            painter.drawLine(-4, 0, -1, 3)
+            painter.drawLine(-1, 3, 5, -3)
+            painter.end()
+
+
+class RecordCard(QWidget):
+    """The owner estimate is independent of task completion."""
+
+    def __init__(self, page, record):
+        super().__init__()
+        self.page = page
+        self.body = QVBoxLayout(self)
+        self.body.setContentsMargins(2, 0, 10, 4)
+        self.body.setSpacing(8)
+        goal = page.tab == "goals"
+        status = record["status"]
+        meta = QHBoxLayout()
+        pill = StatusPill()
+        tone = {
+            "active": "accent",
+            "achieved": "success",
+            "completed": "success",
+            "attention": "danger",
+            "paused": "warning",
+            "scheduled": "accent",
+        }.get(status, "neutral")
+        pill.set_status(
+            GOALS[status] if goal else human_status(status), tone, page.theme.palette, size=13
+        )
+        meta.addWidget(pill)
+        if goal:
+            due = "До " + local_due(record["due"]) if record["due"] else "Без срока"
+            meta.addWidget(label(f"Приоритет {record['priority']}   ·   {due}", muted=True), 1)
+            tasks = record["tasks"]
+        else:
+            meta.addWidget(label(record["stage"], muted=True), 1)
+            tasks = [task for group in record["kanban"].values() for task in group]
+        self.body.addLayout(meta)
+        total = sum(t["status"] in ("open", "in_progress", "completed") for t in tasks)
+        done = sum(t["status"] == "completed" for t in tasks)
+        estimate = record.get("estimate")
+        if total or estimate is not None:
+            value = round(done * 100 / total) if total else estimate
+            caption = f"{done} из {total} задач   ·   {value}%" if total else record["progress"]
+            if total and estimate is not None:
+                caption += "   ·   " + record["progress"]
+            self.body.addWidget(label(caption))
+            progress = QProgressBar()
+            progress.setAccessibleName("Выполнение задач" if total else "Оценка владельца")
+            progress.setTextVisible(False)
+            progress.setFixedHeight(8)
+            progress.setValue(value)
+            self.body.addWidget(progress)
+        self.section("Следующий шаг", record["next"] if goal else record["next"][:1])
+        if goal and (key := record["project_id"]):
+            title = next((p["name"] for p in page.data["projects"] if p["id"] == key), "")
+            self.link(title, "Проект", lambda: page.follow("projects", key))
+        if tasks:
+            self.title("Связанные задачи")
+            for task in tasks:
+                self.task(task)
+        else:
+            self.body.addWidget(
+                label(
+                    "Свяжите задачи с целью через «Изменить», чтобы отслеживать прогресс."
+                    if goal
+                    else "В этом проекте пока нет задач.",
+                    muted=True,
+                )
+            )
+        self.section("Описание", record["description"])
+        if goal:
+            self.goal_details(record)
+        else:
+            self.project_details(record)
+        self.body.addStretch()
+
+    def title(self, text):
+        heading = label(text)
+        heading.setObjectName("sectionTitle")
+        heading.setContentsMargins(0, 6, 0, 0)
+        self.body.addWidget(heading)
+
+    def section(self, title, values):
+        if values:
+            self.title(title)
+            self.body.addWidget(label(values if isinstance(values, str) else "\n".join(values)))
+
+    def link(self, text, action, callback, check=None):
+        row = QHBoxLayout()
+        if check:
+            row.addWidget(check)
+        row.addWidget(label(text, muted=bool(check and check.isChecked())), 1)
+        button = QPushButton(action + "  →")
+        button.setProperty("kind", "ghost")
+        button.setStyleSheet("min-height:26px; padding:0 6px;")
+        button.setAccessibleName(action + " · " + text)
+        button.clicked.connect(lambda: callback())
+        row.addWidget(button)
+        self.body.addLayout(row)
+
+    def task(self, task):
+        check = TaskCheck()
+        check.setFixedSize(18, 18)
+        check.setAccessibleName(task["title"])
+        check.setChecked(task["status"] == "completed")
+        check.setEnabled(task["status"] != "cancelled" and task["id"] not in self.page.pending)
+        check.clicked.connect(lambda checked: self.page.toggle_task(task["id"], checked, check))
+        text = task["title"]
+        if task["status"] in ("in_progress", "cancelled"):
+            text += "   ·   " + human_status(task["status"])
+        self.link(
+            text, "Открыть", lambda: self.page.task_requested.emit(task["id"], task["title"]), check
+        )
+
+    def goal_details(self, r):
+        self.section("Результат", r["outcome"])
+        self.section("Критерии достижения", r["criteria"])
+        self.section("Ограничения", r["constraints"])
+        if r["original"] != r["title"]:
+            self.section("Исходный запрос", r["original"])
+        for kind, names in r["links"].items():
+            if kind != "task":
+                self.section(LINKS[kind], names)
+        history = []
+        for row in r["history"]:
+            snapshot = json.loads(row["snapshot"])
+            history.append(
+                local_datetime(row["changed_at"])
+                + "   ·   "
+                + GOALS[snapshot["status"]]
+                + "   ·   "
+                + snapshot["title"]
+            )
+        self.section("История изменений", history)
+
+    def project_details(self, r):
+        for g in r["goals"]:
+            self.link(
+                g["title"] + "   ·   " + g["progress"],
+                "Цель",
+                lambda key=g["id"]: self.page.follow("goals", key),
+            )
+        self.section(
+            "План",
+            [
+                ("✓ " if m["done"] else "○ ")
+                + KINDS[m["kind"]]
+                + " · "
+                + m["title"]
+                + (" · " + local_due(m["due"]) if m["due"] else "")
+                for m in r["plan"]
+            ],
+        )
+        self.section("Знания", [m["content"] for m in r["knowledge"]])
+        self.section(
+            "Решения",
+            [d["question"] + " → " + (d["choice"] or "Ожидает решения") for d in r["decisions"]],
+        )
+        self.section(
+            "Исследования",
+            [
+                j["request"]
+                + " · "
+                + (str(json.loads(j["result"])) if j["result"] else STATES[j["status"]])
+                for j in r["research"]
+            ],
+        )
+        self.section(
+            "История изменений",
+            [local_datetime(h["changed_at"]) + "   ·   " + h["event"] for h in r["history"]],
+        )
+
+
 class WorkspacePage(BasePage):
+    task_requested = Signal(str, str)
+
     def __init__(self, client, theme):
         super().__init__(
             client,
@@ -196,32 +396,37 @@ class WorkspacePage(BasePage):
                 kind="danger",
             )
         )
-        metrics = QHBoxLayout()
-        self.metrics = [
-            MetricCard(t, i)
-            for t, i in (
-                ("Активные цели", "tasks"),
-                ("В работе", "projects"),
-                ("Предложения", "assistant"),
-                ("Автономность", "automations"),
-            )
-        ]
-        for metric in self.metrics:
-            metrics.addWidget(metric)
-        self.layout.addLayout(metrics)
+        self.layout.setSpacing(12)
+        self.pending = set()
+        self.positions = {}
+        self.current_tab = None
+        self.revision = 0
+        self.items = []
+        self.full = {}
+        self.summary = label("", muted=True)
+        self.layout.addWidget(self.summary)
         self.tabs = QTabBar()
         self.tabs.setExpanding(False)
-        for label in TABS.values():
-            self.tabs.addTab(label)
+        self.tabs.setUsesScrollButtons(True)
+        for title in TABS.values():
+            self.tabs.addTab(title)
         self.tabs.currentChanged.connect(self.render)
         self.layout.addWidget(self.tabs)
         self.bar = QHBoxLayout()
+        self.bar.setAlignment(Qt.AlignmentFlag.AlignLeft)
         self.layout.addLayout(self.bar)
-        split = QSplitter()
+        self.split = split = QSplitter()
+        split.setChildrenCollapsible(False)
+        split.setHandleWidth(12)
         self.layout.addWidget(split, 1)
         self.list = QListWidget()
         self.list.setFrameShape(QListWidget.Shape.NoFrame)
         self.list.setWordWrap(True)
+        self.list.setMinimumWidth(180)
+        self.list.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
+        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.list.setResizeMode(QListWidget.ResizeMode.Adjust)
+        self.list.setTextElideMode(Qt.TextElideMode.ElideNone)
         self.list.currentRowChanged.connect(self.display)
         split.addWidget(self.list)
         panel = Card(padding=14)
@@ -229,9 +434,18 @@ class WorkspacePage(BasePage):
         self.heading.setTextFormat(Qt.TextFormat.PlainText)
         self.heading.setWordWrap(True)
         self.heading.setObjectName("sectionTitle")
+        self.heading.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.heading.setStyleSheet("font-size:19px; font-weight:700;")
+        self.heading.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         panel.body.addWidget(self.heading)
+        self.card = QScrollArea()
+        self.card.setWidgetResizable(True)
+        self.card.hide()
+        panel.body.addWidget(self.card, 1)
+        panel.setMinimumWidth(300)
         self.detail = QPlainTextEdit()
         self.detail.setReadOnly(True)
+        self.detail.setStyleSheet("border:0; padding:0;")
         panel.body.addWidget(self.detail)
         self.grid = QTableWidget()
         self.grid.setEditTriggers(self.grid.EditTrigger.NoEditTriggers)
@@ -239,7 +453,8 @@ class WorkspacePage(BasePage):
         self.grid.hide()
         panel.body.addWidget(self.grid)
         split.addWidget(panel)
-        split.setSizes([325, 620])
+        split.setSizes([325, 720])
+        theme.changed.connect(self.recolor)
         self.timer = QTimer(self)
         self.timer.setInterval(12500)
         self.timer.timeout.connect(
@@ -261,7 +476,72 @@ class WorkspacePage(BasePage):
         return list(TABS)[self.tabs.currentIndex()]
 
     def refresh(self):
-        self.work(lambda: self.client.request("GET", "/workspace"), self.loaded)
+        self.revision += 1
+        revision = self.revision
+        self.work(
+            lambda: self.client.request("GET", "/workspace"),
+            lambda data: self.loaded(data) if revision == self.revision else None,
+        )
+
+    def toggle_task(self, key, checked, check):
+        self.pending.add(key)
+        check.setEnabled(False)
+
+        def finish(error=None):
+            self.pending.discard(key)
+            if error:
+                # Restore the last acknowledged state even when Core is offline.
+                if self.full and self.tab in ("goals", "projects"):
+                    self.recolor()
+                self.show_error(error)
+            else:
+                self.refresh()
+
+        self.work(
+            lambda: self.client.request(
+                "PATCH", f"/tasks/{key}", json={"status": "completed" if checked else "open"}
+            ),
+            lambda _: finish(),
+            finish,
+        )
+
+    def follow(self, tab, key):
+        def select():
+            self.positions[tab] = (key, None, 0)
+            self.tabs.setCurrentIndex(list(TABS).index(tab))
+
+        if any(r["id"] == key for r in self.data[tab]):
+            select()
+        else:
+            # Workspace lists are capped. Resolve older linked records by ID.
+            def include(record):
+                self.data[tab].append(record)
+                select()
+
+            op = "get_project_overview" if tab == "projects" else "get_goal_progress"
+            self.send(op, {"id": key}, include)
+
+    def recolor(self):
+        if self.full and self.tab in ("goals", "projects"):
+            self.show_card(self.full, self.card.verticalScrollBar().value())
+
+    def show_card(self, record, offset):
+        if old := self.card.takeWidget():
+            old.deleteLater()
+        self.card.setWidget(RecordCard(self, record))
+        self.card.show()
+        serial = self.serial
+        self.card.verticalScrollBar().setValue(offset)
+        if offset:
+            QTimer.singleShot(
+                0,
+                self,
+                lambda: (
+                    self.card.verticalScrollBar().setValue(offset)
+                    if self.serial == serial
+                    else None
+                ),
+            )
 
     def send(self, name, data=None, callback=None):
         self.work(
@@ -272,22 +552,13 @@ class WorkspacePage(BasePage):
     def loaded(self, data):
         self.data = data
         bg = data["background"]
-        counts = [
-            (sum(g["status"] == "active" for g in data["goals"]), "Из " + str(len(data["goals"]))),
-            (
-                sum(j["status"] in ("running", "ready") for j in data["assignments"]),
-                "Поручения и исследования",
-            ),
-            (len(data["initiatives"]), "Ждут ответа"),
-            (
-                "Стоп"
-                if bg["stopped"]
-                else MODES[bg["settings"]["mode"]].replace("Ограниченный ", ""),
-                "Управление на вкладке «Фон»",
-            ),
-        ]
-        for metric, args in zip(self.metrics, counts, strict=True):
-            metric.set_value(*map(str, args))
+        goals = sum(g["status"] == "active" for g in data["goals"])
+        jobs = sum(j["status"] in ("running", "ready") for j in data["assignments"])
+        mode = "Остановлен" if bg["stopped"] else MODES[bg["settings"]["mode"]]
+        self.summary.setText(
+            f"Активных целей — {goals}     ·     В работе — {jobs}     ·     "
+            f"Предложений — {len(data['initiatives'])}     ·     Фон — {mode}"
+        )
         self.render()
 
     def selected(self):
@@ -307,7 +578,7 @@ class WorkspacePage(BasePage):
         more.setMenu(menu)
 
         def add(text, fn, icon="edit"):
-            if self.bar.count() >= 5 or text == "Удалить":
+            if self.bar.count() >= 4 or text == "Удалить":
                 menu.addAction(text, lambda checked=False: fn())
             else:
                 self.bar.addWidget(self.button(text, icon, lambda: fn()))
@@ -365,7 +636,17 @@ class WorkspacePage(BasePage):
         else:
             more.hide()
             more.deleteLater()
-        old = self.selected().get("id") if hasattr(self, "items") else None
+        if self.current_tab:
+            view = self.card if self.current_tab in ("goals", "projects") else self.detail
+            self.positions[self.current_tab] = (
+                self.selected().get("id"),
+                self.list.verticalScrollBar().value(),
+                view.verticalScrollBar().value(),
+            )
+        self.current_tab = tab
+        old, offset, detail_offset = self.positions.get(tab, (None, None, 0))
+        previous_row = self.list.currentRow() if old else 0
+        self.list.blockSignals(True)
         self.list.clear()
         if tab == "background":
             self.items = [{"title": "Управление фоном", **self.data["background"]}]
@@ -389,7 +670,7 @@ class WorkspacePage(BasePage):
                 self.items = self.items + [
                     r for r in self.data["feedback"] if r["id"] not in {i["id"] for i in self.items}
                 ]
-        index = 0
+        index = max(0, min(previous_row, len(self.items) - 1))
         for i, r in enumerate(self.items):
             if r.get("id") == old:
                 index = i
@@ -401,25 +682,47 @@ class WorkspacePage(BasePage):
                 ),
                 "",
             )
-            status = STATES.get(r.get("status"), "")
+            status = (
+                human_status(r["status"]) if tab == "projects" else STATES.get(r.get("status"), "")
+            )
+            if tab == "goals":
+                status += "  ·  " + r["progress"].split(" · ")[0]
             if "choice" in r:
                 status = r["choice"] or "Ожидает решения"
             if "total" in r:
                 status += f" · {r['done']}/{r['total']}"
-            self.list.addItem("  " + label + ("\n  " + status if status else ""))
-        if self.items:
-            self.list.setCurrentRow(index)
+            item = QListWidgetItem(label + ("\n" + status if status else ""))
+            item.setToolTip(item.text())
+            self.list.addItem(item)
+        self.list.setCurrentRow(index if self.items else -1)
+        self.list.blockSignals(False)
+        if offset is not None and self.selected().get("id") == old:
+            self.list.doItemsLayout()
+            self.list.verticalScrollBar().setValue(offset)
         else:
-            self.display(-1)
+            detail_offset = 0
+        self.display(self.list.currentRow(), detail_offset)
 
-    def display(self, i):
+    def display(self, i, offset=0):
         self.serial += 1
         serial = self.serial
         self.full = {}
         self.detail.clear()
         self.grid.hide()
+        structured = self.tab in ("goals", "projects")
+        self.detail.setVisible(not structured and i >= 0)
+        self.card.hide()
         if i < 0:
-            self.heading.setText("Записей пока нет")
+            self.heading.setText(
+                {
+                    "goals": "Создайте первую цель кнопкой «Новая цель»",
+                    "projects": "Добавьте проект в разделе «Проекты»",
+                    "assignments": "Нажмите «Создать», чтобы добавить поручение",
+                    "research": "Нажмите «Создать», чтобы начать исследование",
+                    "initiatives": "Нажмите «Найти», чтобы проверить предложения",
+                    "decisions": "Начните со сравнения вариантов",
+                }.get(self.tab, "Записей пока нет")
+            )
             return
         item = self.selected()
         self.heading.setText(self.list.item(i).text().splitlines()[0].strip())
@@ -434,13 +737,11 @@ class WorkspacePage(BasePage):
             if serial != self.serial:
                 return
             self.full = record
+            if structured:
+                self.show_card(record, offset)
+                return
             self.detail.setPlainText(describe(self.tab, record))
-            if self.tab == "projects":
-                columns = [
-                    [t["title"] for t in record["kanban"][k]]
-                    for k in ("open", "in_progress", "completed")
-                ]
-                self.table(["Очередь", "В работе", "Готово"], columns)
+            self.detail.verticalScrollBar().setValue(offset)
             if self.tab == "decisions":
                 self.table(
                     ["Вариант", "Плюсы", "Минусы", "Риски", "Источники"],
@@ -781,79 +1082,7 @@ def describe(tab, r):
         if values:
             lines.extend([label.upper(), *["• " + str(v) for v in values], ""])
 
-    if tab == "goals":
-        lines = [
-            f"{r['progress']}   ·   {GOALS[r['status']]}   ·   Приоритет {r['priority']}",
-            "",
-            "СЛЕДУЮЩИЙ ШАГ",
-            r["next"] or "—",
-            "",
-        ]
-        for k, title in (
-            ("due", "Срок"),
-            ("description", "Описание"),
-            ("outcome", "Результат"),
-            ("criteria", "Готовность"),
-            ("constraints", "Ограничения"),
-            ("original", "Исходный запрос"),
-        ):
-            if r[k]:
-                lines.append(title + " · " + (local_due(r[k]) if k == "due" else r[k]))
-        lines.append("")
-        section(
-            "Задачи",
-            [("✓ " if t["status"] == "completed" else "○ ") + t["title"] for t in r["tasks"]],
-        )
-        for kind, names in r["links"].items():
-            if kind != "task":
-                section(LINKS[kind], names)
-        section(
-            "История",
-            [
-                local_datetime(h["changed_at"]) + " · " + GOALS[json.loads(h["snapshot"])["status"]]
-                for h in r["history"]
-            ],
-        )
-    elif tab == "projects":
-        lines = [r["stage"], r["description"], ""]
-        section("Дальше", r["next"])
-        section("Цели", [g["title"] + " · " + g["progress"] for g in r["goals"]])
-        section(
-            "План",
-            [
-                ("✓ " if m["done"] else "○ ")
-                + KINDS[m["kind"]]
-                + " · "
-                + m["title"]
-                + " "
-                + (local_due(m["due"]) if m["due"] else "")
-                for m in r["plan"]
-            ],
-        )
-        for key, title in (
-            ("open", "В очереди"),
-            ("in_progress", "В работе"),
-            ("completed", "Завершено"),
-        ):
-            section(title, [t["title"] for t in r["kanban"][key]])
-        section("Знания", [m["content"] for m in r["knowledge"]])
-        section(
-            "Решения",
-            [d["question"] + " → " + (d["choice"] or "Ожидает решения") for d in r["decisions"]],
-        )
-        section(
-            "Исследования",
-            [
-                j["request"]
-                + " · "
-                + (json.loads(j["result"]) if j["result"] else STATES[j["status"]])
-                for j in r["research"]
-            ],
-        )
-        section(
-            "История", [local_datetime(h["changed_at"]) + " · " + h["event"] for h in r["history"]]
-        )
-    elif tab in ("assignments", "research"):
+    if tab in ("assignments", "research"):
         p = r["plan"]["input"]
         lines = [
             STATES[r["status"]] + " · " + ("Фон" if r["background"] else "Ручной запуск"),

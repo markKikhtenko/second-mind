@@ -4,6 +4,16 @@ All notable changes follow Keep a Changelog. Versions use Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.10.2] - 2027-01-01
+
+### Workspace UX Improvements
+
+- Goal and project cards show progress, next steps, related records and history. Task checkboxes save through Core. Manual estimates remain independent of task counts.
+- Desktop restores the last section, tabs, resizable sidebar, workspace splitter and window geometry. Refreshes preserve the selected record and scroll position.
+- Enter sends a chat message, Shift+Enter inserts a line and Ctrl+Enter still sends. Copy individual code blocks or the full reply, see response timing and jump to the latest message without losing your reading position.
+- The tray opens a conversation, task or note in the running window and shows Core and Telegram status. It also offers background pause, settings and exit.
+- The Windows upgrade check now verifies a confirmed profile entry and a goal linked to a task alongside shortcut identity, autostart and model and Telegram settings. The 0.10.1 icon and database schema are unchanged.
+
 ## [0.10.1] - 2027-01-01
 
 ### Changed

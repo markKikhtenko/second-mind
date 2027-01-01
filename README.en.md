@@ -4,15 +4,17 @@ Second Mind is a local-first personal AI assistant for Windows. It combines an i
 
 [Русская документация](README.md) · [Architecture](docs/architecture.md) · [Storage](docs/storage.md) · [Roadmap](ROADMAP.md) · [Security](SECURITY.md)
 
-## Version 0.10.1
+## Version 0.10.2
 
-[Download for Windows](https://github.com/markKikhtenko/second-mind/releases/download/v0.10.1/Second-Mind-Setup-0.10.1.exe) · [Icon designs and sizes](docs/design/README.md)
+[Download for Windows](https://github.com/markKikhtenko/second-mind/releases/download/v0.10.2/Second-Mind-Setup-0.10.2.exe) · [Icon designs and sizes](docs/design/README.md)
 
-Setup updates the icon in place and asks Explorer to refresh it. The desktop shortcut stays where you put it. On smaller screens the navigation list now scrolls independently of the logo and Core status. Renaming a goal through the API preserves its project and task links.
+Check off tasks in goal and project cards, track progress and open linked records. Desktop remembers the last section, tabs and window layout. In Assistant, Enter sends and Shift+Enter adds a line. Use the tray to start a conversation, add a task or note, or pause background work. The 0.10.1 icon is unchanged.
 
 | Dark theme | Light theme |
 | --- | --- |
-| [![Goals in dark mode](docs/screenshots/v0.10.1/dark.png)](docs/screenshots/v0.10.1/dark.png) | [![Goals in light mode](docs/screenshots/v0.10.1/light.png)](docs/screenshots/v0.10.1/light.png) |
+| [![Goals](docs/screenshots/v0.10.2/goals-dark.png)](docs/screenshots/v0.10.2/goals-dark.png) | [![Goals](docs/screenshots/v0.10.2/goals-light.png)](docs/screenshots/v0.10.2/goals-light.png) |
+| [![Projects](docs/screenshots/v0.10.2/projects-dark.png)](docs/screenshots/v0.10.2/projects-dark.png) | [![Projects](docs/screenshots/v0.10.2/projects-light.png)](docs/screenshots/v0.10.2/projects-light.png) |
+| [![Assistant](docs/screenshots/v0.10.2/assistant-dark.png)](docs/screenshots/v0.10.2/assistant-dark.png) | [![Assistant](docs/screenshots/v0.10.2/assistant-light.png)](docs/screenshots/v0.10.2/assistant-light.png) |
 
 ## Version 0.10.0 · Autonomous Personal Assistant
 
@@ -94,7 +96,7 @@ Version 0.6.0 adds Integration Center, secure desktop OAuth, Google Calendar, an
 
 ## Windows installation
 
-Download `Second-Mind-Setup-0.10.1.exe` from [GitHub Releases](https://github.com/markKikhtenko/second-mind/releases). Python is not required. Setup bundles Core, Desktop, inbound/outbound MCP support, the Skill library, the detached updater and all HTTP, TLS and SOCKS runtime dependencies. Existing shortcuts and autostart state are left untouched during an update.
+Download `Second-Mind-Setup-0.10.2.exe` from [GitHub Releases](https://github.com/markKikhtenko/second-mind/releases). Python is not required. Setup bundles Core, Desktop, inbound/outbound MCP support, the Skill library, the detached updater and all HTTP, TLS and SOCKS runtime dependencies. Existing shortcuts and autostart state are left untouched during an update.
 
 Program files are installed per user. Data remains under `%LOCALAPPDATA%\Second Mind\Second Mind`, so normal reinstall and uninstall preserve the database, attachments and settings.
 

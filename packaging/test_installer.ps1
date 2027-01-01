@@ -235,8 +235,12 @@ try {
                 -Name "SecondMindCore" -Value $CustomAutostart
         }
         Start-Core $UpgradeData $PreviousVersion
-        Invoke-RestMethod -Method Post -Uri "$ApiBaseUrl/api/tasks" `
-            -ContentType "application/json" -Body '{"title":"upgrade-preservation-marker"}' | Out-Null
+        $SavedTask = Invoke-RestMethod -Method Post -Uri "$ApiBaseUrl/api/tasks" `
+            -ContentType "application/json" -Body '{"title":"upgrade-preservation-marker"}'
+        $SavedGoal = Invoke-RestMethod -Method Post -Uri "$ApiBaseUrl/api/workspace/create_goal" `
+            -ContentType "application/json" -Body (@{title="Workspace marker"; task=@($SavedTask.id)} | ConvertTo-Json)
+        $SavedEntry = Invoke-RestMethod -Method Put -Uri "$ApiBaseUrl/api/profile/entries" `
+            -ContentType "application/json" -Body '{"category":"style","kind":"preference","value":"Concise answers","confirm":true}'
         Invoke-RestMethod -Method Patch -Uri "$ApiBaseUrl/api/settings" `
             -ContentType "application/json" -Body '{"setup_completed":true,"llm_model":"upgrade-marker","llm_warmup_on_start":false,"telegram_allowed_user_ids":[123456]}' | Out-Null
         $UpgradeDatabase = Join-Path $UpgradeData "second-mind.db"
@@ -274,12 +278,17 @@ try {
         }
         Start-Core $UpgradeData $CurrentVersion
         $Workspace = Invoke-RestMethod -Uri "$ApiBaseUrl/api/workspace"
-        if ($Workspace.background.settings.mode -ne "reactive" -or $Workspace.goals.Count -ne 0) { throw "Unexpected workspace state after upgrade" }
+        if ($Workspace.background.settings.mode -ne "reactive" -or $Workspace.goals.Count -ne 1 -or
+            $Workspace.goals[0].id -ne $SavedGoal.id -or $Workspace.goals[0].task -notcontains $SavedTask.id) {
+            throw "Upgrade did not preserve the workspace goal and its linked task."
+        }
         $Storage = Invoke-RestMethod -Uri "$ApiBaseUrl/api/storage"
         if ($Storage.schema_version -lt 10) { throw "Upgrade did not migrate the database" }
         $ProfileState = Invoke-RestMethod -Uri "$ApiBaseUrl/api/profile"
-        if ($ProfileState.settings.learning -ne 0 -or $ProfileState.entries.Count -ne 0) {
-            throw "Upgrade unexpectedly learned from past messages"
+        if ($ProfileState.settings.learning -ne 0 -or $ProfileState.entries.Count -ne 1 -or
+            $ProfileState.entries[0].id -ne $SavedEntry.id -or $ProfileState.entries[0].value -ne $SavedEntry.value -or
+            $ProfileState.entries[0].status -ne 'confirmed') {
+            throw "Upgrade did not preserve the confirmed profile and learning settings."
         }
         $tasks = Invoke-RestMethod -Uri "$ApiBaseUrl/api/tasks"
         $settings = Invoke-RestMethod -Uri "$ApiBaseUrl/api/settings"

@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .desktop import BasePage, MemoryPage, local_datetime
+from .desktop import BasePage, MemoryPage, TablePosition, local_datetime
 from .personalization import CATEGORIES, KINDS, STATES
 from .ui_theme import Card, MetricCard
 
@@ -39,7 +39,8 @@ OUTCOMES = {
 CHANNELS = {"desktop": "Компьютер", "telegram": "Telegram"}
 
 
-def populate(table, rows):
+def populate(table, rows, records=None):
+    position = TablePosition(table)
     table.clearSelection()
     table.setRowCount(len(rows))
     table.setCurrentCell(-1, -1)
@@ -47,7 +48,10 @@ def populate(table, rows):
         for j, value in enumerate(values):
             cell = QTableWidgetItem(str(value))
             cell.setToolTip(str(value))
+            if records and j == 0:
+                cell.setData(Qt.ItemDataRole.UserRole, records[i])
             table.setItem(i, j, cell)
+    position.restore()
 
 
 class ProfilePage(BasePage):
@@ -190,6 +194,7 @@ class ProfilePage(BasePage):
                 ]
                 for r in data["experience"]
             ],
+            data["experience"],
         )
 
     def render_entries(self):
@@ -213,6 +218,7 @@ class ProfilePage(BasePage):
                 ]
                 for r in self.visible
             ],
+            self.visible,
         )
 
     def yes(self, text):

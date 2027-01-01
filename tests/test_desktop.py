@@ -423,3 +423,273 @@ def test_automation_wizard_to_sqlite(container) -> None:
         page.close()
         page.deleteLater()
     app.removeEventFilter(theme)
+
+
+def test_card_actions_and_tray_save_through_core(container, monkeypatch):
+    from fastapi.testclient import TestClient
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QCheckBox, QProgressBar
+
+    from second_mind.api import create_app
+    from second_mind.desktop import BasePage, MemoryDialog, TaskDialog, UpdatesPage
+
+    app = QApplication.instance() or QApplication([])
+    theme = ThemeManager(app)
+    theme.set_mode("dark")
+    monkeypatch.setattr(
+        BasePage, "work", lambda self, operation, success, error=None: success(operation())
+    )
+    monkeypatch.setattr(UpdatesPage, "start_automatic_checks", lambda self: None)
+    with TestClient(create_app(container)) as api:
+
+        class Client:
+            def request(self, method, path, **kwargs):
+                kwargs.pop("timeout", None)
+                response = api.request(method, "/api" + path, **kwargs)
+                response.raise_for_status()
+                return response.json()
+
+        client = Client()
+        project = client.request("POST", "/projects", json={"name": "Мастерская"})
+        task = client.request(
+            "POST",
+            "/tasks",
+            json={"title": "Колёса", "description": "Две штуки", "project_id": project["id"]},
+        )
+        goal = client.request(
+            "POST",
+            "/workspace/create_goal",
+            json={
+                "title": "Сборка",
+                "task": [task["id"]],
+                "project_id": project["id"],
+                "status": "active",
+                "description": "Проверить сборку. " * 60,
+                "priority": 1,
+                "criteria": "Пробная поездка",
+            },
+        )
+        client.request(
+            "POST",
+            "/workspace/create_goal",
+            json={"title": "Другая цель", "status": "active", "priority": 2},
+        )
+        theme.settings.setValue("ui/page", "workspace")
+        window = MainWindow(client, theme, FakeController())
+        window.dashboard.timer.stop()
+        window.show()
+        QTest.qWait(20)
+        window.resize(1150, 680)
+        ws = window.pages["workspace"]
+        QTest.qWait(20)
+        QTest.mouseClick(
+            ws.list.viewport(),
+            Qt.MouseButton.LeftButton,
+            pos=ws.list.visualItemRect(ws.list.item(1)).center(),
+        )
+        assert ws.full["id"] == goal["id"]
+        assert ws.card.widget().findChild(QProgressBar).value() == 0
+        check = ws.card.widget().findChild(QCheckBox)
+        QTest.mouseClick(check, Qt.MouseButton.LeftButton)
+        QTest.qWait(20)
+        assert ws.card.widget().findChild(QProgressBar).value() == 100
+        assert ws.full["next"] == "Проверить критерии"
+        saved = client.request("GET", "/tasks")[0]
+        assert saved["status"] == "completed" and saved["description"] == "Две штуки"
+        bar = ws.card.verticalScrollBar()
+        bar.setValue(60)
+        assert bar.value() == 60
+        client.request(
+            "POST",
+            "/workspace/update_goal",
+            json={"id": goal["id"], "title": "Сборка велосипеда", "priority": 5},
+        )
+        QTest.mouseClick(
+            next(b for b in ws.findChildren(QPushButton) if b.text() == "Обновить"),
+            Qt.MouseButton.LeftButton,
+        )
+        QTest.qWait(20)
+        assert ws.full["id"] == goal["id"] and ws.list.currentRow() == 0
+        assert bar.value() == 60
+        bar.setValue(0)
+
+        def click_link(name):
+            button = next(
+                b for b in ws.card.widget().findChildren(QPushButton) if b.text().startswith(name)
+            )
+            ws.card.ensureWidgetVisible(button)
+            QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+            QTest.qWait(10)
+
+        click_link("Проект")
+        assert ws.tab == "projects" and ws.full["id"] == project["id"]
+        QTest.mouseClick(ws.card.widget().findChild(QCheckBox), Qt.MouseButton.LeftButton)
+        assert client.request("GET", "/tasks")[0]["status"] == "open"
+        click_link("Цель")
+        assert ws.full["id"] == goal["id"] and ws.card.widget().findChild(QProgressBar).value() == 0
+        click_link("Открыть")
+        assert window.current_page == "tasks"
+        assert window.pages["tasks"].selected()["id"] == task["id"]
+
+        notifications = []
+        monkeypatch.setattr(window.tray, "showMessage", lambda _, text: notifications.append(text))
+        actions = {a.text(): a for a in window.tray.contextMenu().actions()}
+
+        def accept():
+            dialog = app.activeModalWidget()
+            if isinstance(dialog, TaskDialog):
+                dialog.title.setText("Из трея")
+            elif isinstance(dialog, MemoryDialog):
+                dialog.content.setPlainText("Заметка из трея")
+            buttons = dialog.findChild(QDialogButtonBox)
+            QTest.mouseClick(
+                buttons.button(QDialogButtonBox.StandardButton.Save), Qt.MouseButton.LeftButton
+            )
+
+        for key in ("Быстро добавить задачу", "Быстро добавить заметку"):
+            QTimer.singleShot(0, accept)
+            actions[key].trigger()
+            # Drain the offscreen platform's mouse release and popup events
+            # before opening the next modal dialog or destroying the owner.
+            QTest.qWait(450)
+        assert "Из трея" in [t["title"] for t in client.request("GET", "/tasks")]
+        assert any(
+            m["kind"] == "note" and m["content"] == "Заметка из трея"
+            for m in client.request("GET", "/memories")
+        )
+        actions["Новый диалог"].trigger()
+        assert window.current_page == "assistant"
+        chat = window.pages["assistant"]
+        chat.input.setPlainText("Черновик")
+        window.open_page("tasks")
+        window.open_page("assistant")
+        assert chat.input.toPlainText() == "Черновик"
+        actions["Приостановить фоновую активность"].trigger()
+        assert client.request("GET", "/workspace")["background"]["stopped"]
+        assert "Фон остановлен" in notifications[-1]
+        window._force_quit = True
+        window.close()
+        app.removeEventFilter(theme)
+        window.deleteLater()
+        QTest.qWait(50)
+
+
+def test_restore_navigation_geometry_and_splitters(monkeypatch):
+    from second_mind.desktop import BasePage
+
+    app = QApplication.instance() or QApplication([])
+    theme = ThemeManager(app)
+    monkeypatch.setattr(BasePage, "work", lambda *args, **kwargs: None)
+    window = MainWindow(FakeClient(), theme, FakeController())
+    window.show()
+    QTest.qWait(30)
+    area = app.primaryScreen().availableGeometry()
+    window.resize(window.width(), 615)
+    window.move(0, 55)
+    window.navigation.setSizes([280, window.navigation.width() - 285])
+    QTest.mouseClick(window.sidebar.buttons["workspace"], Qt.MouseButton.LeftButton)
+    ws = window.pages["workspace"]
+    QTest.mouseClick(ws.tabs, Qt.MouseButton.LeftButton, pos=ws.tabs.tabRect(1).center())
+    QTest.mouseClick(window.sidebar.collapse, Qt.MouseButton.LeftButton)
+    QTest.qWait(20)
+    ws.split.setSizes([222, ws.split.width() - 234])
+    old = ws.split.sizes()
+    previous = window.geometry()
+    window._force_quit = True
+    window.close()
+    second = MainWindow(FakeClient(), theme, FakeController())
+    second.show()
+    QTest.qWait(40)
+    assert second.current_page == "workspace"
+    assert second.pages["workspace"].tab == "projects"
+    assert not second.sidebar.expanded
+    assert abs(second.pages["workspace"].split.sizes()[0] - old[0]) < 3
+    assert second.geometry().height() == previous.height()
+    assert abs(second.y() - 55) < 4
+    QTest.mouseClick(second.sidebar.collapse, Qt.MouseButton.LeftButton)
+    QTest.qWait(30)
+    assert abs(second.sidebar.width() - 280) < 3
+    second.move(-9000, 9000)
+    second.resize(3600, 2400)
+    second.fit_screen()
+    assert area.contains(second.frameGeometry())
+    second._force_quit = True
+    second.close()
+
+
+def test_chat_keyboard_clipboard_timing_and_scrolling(monkeypatch):
+    from PySide6.QtWidgets import QLabel
+
+    app = QApplication.instance() or QApplication([])
+    theme = ThemeManager(app)
+    page = ChatPage(FakeClient(), theme)
+    page.resize(1020, 680)
+    page.show()
+    captured = []
+    page.work = lambda *args: captured.append(args)
+    page.input.setPlainText("Первая строка")
+    page.input.moveCursor(page.input.textCursor().MoveOperation.End)
+    QTest.keyClick(page.input, Qt.Key.Key_Return, Qt.KeyboardModifier.ShiftModifier)
+    assert page.input.toPlainText() == "Первая строка\n"
+    QTest.keyClick(page.input, Qt.Key.Key_Return)
+    assert len(captured) == 1 and not page.input.toPlainText()
+    page.input.setPlainText("Следующий запрос")
+    QTest.keyClick(page.input, Qt.Key.Key_Return)
+    assert len(captured) == 1 and page.input.toPlainText() == "Следующий запрос"
+    code = "for x in values:\n    print(x)"
+    text = "Пример\n\n~~~python\n" + code + "\n~~~"
+    captured[0][1](
+        {"conversation_id": page.conversation_id, "text": text, "timings": {"inference_ms": 1250}}
+    )
+    QTest.qWait(50)
+    assert any("1.25 с" in lbl.text() for lbl in page.findChildren(QLabel))
+
+    class Clipboard:
+        def setText(self, value):
+            self.value = value
+
+    clipboard = Clipboard()
+    monkeypatch.setattr(QApplication, "clipboard", lambda: clipboard)
+    QTest.mouseClick(
+        next(b for b in page.findChildren(QToolButton) if b.toolTip() == "Копировать ответ"),
+        Qt.MouseButton.LeftButton,
+    )
+    assert clipboard.value == text
+    QTest.mouseClick(
+        next(b for b in page.findChildren(QPushButton) if b.text() == "Копировать код"),
+        Qt.MouseButton.LeftButton,
+    )
+    assert clipboard.value == code
+    for i in range(12):
+        page.add_message("assistant", f"Ответ {i} " * 20)
+    bar = page.scroll.verticalScrollBar()
+    for _ in range(100):
+        QTest.qWait(25)
+        if bar.maximum() and bar.value() == bar.maximum():
+            break
+    assert bar.value() == bar.maximum() > 0
+    bar.setValue(45)
+    page.add_message("assistant", "Новый ответ")
+    QTest.qWait(70)
+    assert bar.value() == 45 and page.latest.isVisible()
+    QTest.mouseClick(page.latest, Qt.MouseButton.LeftButton)
+    assert bar.value() == bar.maximum() and page.latest.isHidden()
+
+
+def test_sorted_task_table_keeps_record_and_scroll():
+    from second_mind.desktop import TasksPage
+
+    app = QApplication.instance() or QApplication([])
+    page = TasksPage(FakeClient(), ThemeManager(app))
+    page.resize(950, 540)
+    page.show()
+    rows = [dict(id=str(i), title=f"Задача {i:03}", status="open") for i in range(80)]
+    page.render(rows)
+    QTest.qWait(30)
+    page.table.selectRow(42)
+    key = page.selected()["id"]
+    bar = page.table.verticalScrollBar()
+    bar.setValue(23)
+    page.render([dict(r, title="Изменено") if r["id"] == key else r for r in reversed(rows)])
+    assert page.selected()["id"] == key
+    assert bar.value() == 23

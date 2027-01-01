@@ -35,7 +35,6 @@ from PySide6.QtCore import (
     Slot,
 )
 from PySide6.QtGui import (
-    QAction,
     QBrush,
     QColor,
     QDesktopServices,
@@ -45,6 +44,7 @@ from PySide6.QtGui import (
     QKeyEvent,
     QPen,
     QPixmap,
+    QTextCursor,
     QTextOption,
 )
 from PySide6.QtWidgets import (
@@ -84,8 +84,10 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSizePolicy,
     QSpinBox,
+    QSplitter,
     QStackedWidget,
     QSystemTrayIcon,
+    QTabBar,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
@@ -701,7 +703,7 @@ class AutoHeightTextBrowser(QTextBrowser):
 
     def resizeEvent(self, event: Any) -> None:
         super().resizeEvent(event)
-        QTimer.singleShot(0, self.update_height)
+        QTimer.singleShot(0, self, self.update_height)
 
     def update_height(self) -> None:
         width = max(80, self.viewport().width())
@@ -715,22 +717,39 @@ class AutoHeightTextBrowser(QTextBrowser):
             + margins.top()
             + margins.bottom()
             + self.frameWidth() * 2
-            + 18,
+            + 3,
         )
         if self.height() != wanted:
             self.setFixedHeight(wanted)
 
 
+def fenced_code(text: str):
+    """Keep the original whitespace instead of copying rendered Markdown."""
+    fence = ""
+    lines = []
+    for line in text.splitlines():
+        if not fence:
+            if match := re.match(r"^ {0,3}(`{3,}|~{3,})", line):
+                fence = match[1]
+        elif line.strip().startswith(fence) and not line.strip().strip(fence[0]):
+            yield "\n".join(lines)
+            lines = []
+            fence = ""
+        else:
+            lines.append(line)
+    if lines:
+        yield "\n".join(lines)
+
+
 class MessageBubble(QFrame):
-    def __init__(self, role: str, text: str, theme: ThemeManager) -> None:
+    def __init__(self, role: str, text: str, theme: ThemeManager, timing: str = "") -> None:
         super().__init__()
         palette = theme.palette
         user = role == "user"
-        self.setStyleSheet(
-            f"QFrame{{background:{palette.accent_soft if user else palette.surface};"
-            f"border:1px solid {palette.accent if user else palette.border};border-radius:12px;}}"
-            "QLabel,QTextBrowser,QToolButton{border:0;background:transparent;}"
-        )
+        self.theme = theme
+        self.user = user
+        self.code_blocks = []
+        theme.changed.connect(self.apply_theme)
         self.setMaximumWidth(820)
         body = QVBoxLayout(self)
         body.setContentsMargins(14, 10, 14, 10)
@@ -740,15 +759,22 @@ class MessageBubble(QFrame):
         copy = QToolButton()
         copy.setProperty("kind", "ghost")
         copy.setIcon(svg_icon("copy", palette.muted))
-        copy.setToolTip("Копировать")
+        copy.setToolTip("Копировать сообщение" if user else "Копировать ответ")
+        copy.setAccessibleName(copy.toolTip())
+        copy.setStyleSheet("padding:0; min-height:0;")
         copy.setFixedSize(28, 28)
         copy.clicked.connect(
             lambda _checked=False: QApplication.clipboard().setText(text)
         )
         top.addWidget(author)
         top.addStretch()
+        if timing:
+            duration = QLabel(timing)
+            duration.setProperty("role", "muted")
+            top.addWidget(duration)
         top.addWidget(copy)
         browser = AutoHeightTextBrowser()
+        browser.setStyleSheet("padding:0; border:0; background:transparent; min-height:0;")
         browser.setOpenExternalLinks(False)
         browser.setOpenLinks(False)
         option = browser.document().defaultTextOption()
@@ -763,9 +789,37 @@ class MessageBubble(QFrame):
         browser.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         browser.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         browser.setMarkdown(text)
-        QTimer.singleShot(0, browser.update_height)
+        # Qt Markdown marks preformatted lines as non-wrapping even in narrow windows.
+        block = browser.document().begin()
+        while block.isValid():
+            if block.blockFormat().nonBreakableLines():
+                self.code_blocks.append(block)
+            block = block.next()
+        self.apply_theme()
+        QTimer.singleShot(0, browser, browser.update_height)
         body.addLayout(top)
         body.addWidget(browser)
+        blocks = list(fenced_code(text))
+        for index, code in enumerate(blocks, 1):
+            caption = "Копировать код" + (f" · блок {index}" if len(blocks) > 1 else "")
+            button = QPushButton(caption)
+            button.setProperty("kind", "secondary")
+            button.setIcon(svg_icon("copy", palette.muted))
+            button.clicked.connect(lambda _checked=False, value=code: QApplication.clipboard().setText(value))
+            body.addWidget(button, alignment=Qt.AlignmentFlag.AlignLeft)
+
+    def apply_theme(self):
+        palette = self.theme.palette
+        self.setStyleSheet(
+            f"QFrame{{background:{palette.accent_soft if self.user else palette.surface};"
+            f"border:1px solid {palette.accent if self.user else palette.border};border-radius:12px;}}"
+            "QLabel,QTextBrowser,QToolButton{border:0;background:transparent;}"
+        )
+        for block in self.code_blocks:
+            fmt = block.blockFormat()
+            fmt.setNonBreakableLines(False)
+            fmt.setBackground(QColor(palette.code))
+            QTextCursor(block).setBlockFormat(fmt)
 
 
 class ComposerEdit(QPlainTextEdit):
@@ -785,7 +839,7 @@ class ComposerEdit(QPlainTextEdit):
     def keyPressEvent(self, event: QKeyEvent) -> None:
         if (
             event.key() in {Qt.Key.Key_Return, Qt.Key.Key_Enter}
-            and event.modifiers() & Qt.KeyboardModifier.ControlModifier
+            and not event.modifiers() & (Qt.KeyboardModifier.ShiftModifier | Qt.KeyboardModifier.AltModifier)
         ):
             self.submit.emit()
             return
@@ -806,7 +860,8 @@ class ChatPage(BasePage):
         body = QHBoxLayout()
         body.setSpacing(12)
         history = Card(padding=10)
-        history.setFixedWidth(245)
+        history.setMinimumWidth(155)
+        history.setMaximumWidth(245)
         title = QLabel("История")
         title.setObjectName("sectionTitle")
         self.conversations = QListWidget()
@@ -820,7 +875,7 @@ class ChatPage(BasePage):
         history.body.addWidget(
             self.button("Удалить", "delete", self.delete_conversation, kind="ghost")
         )
-        body.addWidget(history)
+        body.addWidget(history, 1)
         chat = Card(padding=0)
         chat.body.setSpacing(0)
         self.scroll = QScrollArea()
@@ -832,6 +887,16 @@ class ChatPage(BasePage):
         self.messages.addStretch()
         self.scroll.setWidget(host)
         chat.body.addWidget(self.scroll, 1)
+        self.follow_latest = True
+        self.latest = QPushButton("Вниз ↓")
+        self.latest.setToolTip("К последнему сообщению")
+        self.latest.setProperty("kind", "secondary")
+        self.latest.clicked.connect(self.to_latest)
+        self.latest.hide()
+        self.actions.addWidget(self.latest)
+        bar = self.scroll.verticalScrollBar()
+        bar.valueChanged.connect(self.track_scroll)
+        bar.rangeChanged.connect(self.follow_scroll)
         separator = QFrame()
         separator.setObjectName("separator")
         chat.body.addWidget(separator)
@@ -846,7 +911,7 @@ class ChatPage(BasePage):
         self.attachments.setProperty("role", "muted")
         self.attachments.hide()
         self.input = ComposerEdit()
-        self.input.setPlaceholderText("Напишите сообщение…  Ctrl+Enter — отправить")
+        self.input.setPlaceholderText("Enter — отправить · Shift+Enter — новая строка")
         self.input.setMaximumHeight(110)
         self.input.submit.connect(self.submit)
         self.input.pasted.connect(self.add_files)
@@ -860,6 +925,8 @@ class ChatPage(BasePage):
         attach.clicked.connect(self.attach_files)
         self.stage = QLabel("Готов к запросу")
         self.stage.setProperty("role", "muted")
+        self.stage.setWordWrap(True)
+        self.stage.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         self.cancel_request = QPushButton("Отменить")
         self.cancel_request.setProperty("kind", "ghost")
         self.cancel_request.setEnabled(False)
@@ -869,15 +936,15 @@ class ChatPage(BasePage):
         self.send.clicked.connect(self.submit)
         actions.addWidget(attach)
         actions.addWidget(self.mode)
-        actions.addWidget(self.stage)
-        actions.addWidget(self.cancel_request)
         actions.addStretch()
+        actions.addWidget(self.cancel_request)
         actions.addWidget(self.send)
         composer_layout.addWidget(self.attachments)
         composer_layout.addWidget(self.input)
         composer_layout.addLayout(actions)
+        composer_layout.addWidget(self.stage)
         chat.body.addWidget(composer)
-        body.addWidget(chat, 1)
+        body.addWidget(chat, 3)
         self.layout.addLayout(body, 1)
         self.conversation_id: str | None = None
         self.files: list[Path] = []
@@ -891,7 +958,22 @@ class ChatPage(BasePage):
         self.progress_timer.timeout.connect(self.poll_request_status)
         self._show_welcome()
 
+    def track_scroll(self, value: int) -> None:
+        self.follow_latest = value >= self.scroll.verticalScrollBar().maximum() - 2
+        self.latest.setVisible(not self.follow_latest)
+
+    def follow_scroll(self, _minimum: int, maximum: int) -> None:
+        if self.follow_latest:
+            self.scroll.verticalScrollBar().setValue(maximum)
+
+    def to_latest(self) -> None:
+        bar = self.scroll.verticalScrollBar()
+        bar.setValue(bar.maximum())
+        self.track_scroll(bar.value())
+
     def _clear(self) -> None:
+        self.follow_latest = True
+        self.latest.hide()
         while self.messages.count() > 1:
             item = self.messages.takeAt(0)
             if item.widget():
@@ -936,7 +1018,7 @@ class ChatPage(BasePage):
         self.welcome = row
         self.messages.insertWidget(0, row)
 
-    def add_message(self, role: str, text: str) -> None:
+    def add_message(self, role: str, text: str, timing: str = "") -> None:
         if self.welcome is not None:
             welcome = self.welcome
             self.welcome = None
@@ -946,20 +1028,14 @@ class ChatPage(BasePage):
         row = QWidget()
         layout = QHBoxLayout(row)
         layout.setContentsMargins(0, 0, 0, 0)
-        bubble = MessageBubble(role, text, self.theme)
+        bubble = MessageBubble(role, text, self.theme, timing)
         if role == "user":
-            layout.addStretch()
-            layout.addWidget(bubble)
+            layout.addStretch(1)
+            layout.addWidget(bubble, 4)
         else:
-            layout.addWidget(bubble)
-            layout.addStretch()
+            layout.addWidget(bubble, 4)
+            layout.addStretch(1)
         self.messages.insertWidget(self.messages.count() - 1, row)
-        QTimer.singleShot(
-            0,
-            lambda: self.scroll.verticalScrollBar().setValue(
-                self.scroll.verticalScrollBar().maximum()
-            ),
-        )
 
     @classmethod
     def redact_trace_value(cls, value: Any) -> Any:
@@ -1120,6 +1196,7 @@ class ChatPage(BasePage):
 
     def render_history(self, rows: list[dict[str, Any]]) -> None:
         selected = self.conversation_id
+        offset = self.conversations.verticalScrollBar().value()
         self.conversations.blockSignals(True)
         self.conversations.clear()
         for row in rows:
@@ -1135,6 +1212,8 @@ class ChatPage(BasePage):
             if row["id"] == selected:
                 self.conversations.setCurrentItem(item)
         self.conversations.blockSignals(False)
+        self.conversations.doItemsLayout()
+        self.conversations.verticalScrollBar().setValue(offset)
 
     def load_conversation(
         self, current: QListWidgetItem | None, _old: QListWidgetItem | None
@@ -1147,7 +1226,7 @@ class ChatPage(BasePage):
             lambda: self.client.request(
                 "GET", f"/conversations/{conversation_id}/messages", params={"limit": 300}
             ),
-            self.render_messages,
+            lambda rows: self.render_messages(rows) if self.conversation_id == conversation_id and self.send.isEnabled() else None,
         )
 
     def render_messages(self, rows: list[dict[str, Any]]) -> None:
@@ -1160,7 +1239,7 @@ class ChatPage(BasePage):
 
     def new_conversation(self) -> None:
         self.conversation_id = None
-        self.conversations.clearSelection()
+        self.conversations.setCurrentRow(-1)
         self._clear()
         self._show_welcome()
         self.stage.setText("Новый диалог")
@@ -1229,6 +1308,8 @@ class ChatPage(BasePage):
         self.attachments.setVisible(bool(self.files))
 
     def submit(self) -> None:
+        if not self.send.isEnabled():
+            return
         text = self.input.toPlainText().strip()
         if not text and not self.files:
             return
@@ -1270,13 +1351,32 @@ class ChatPage(BasePage):
                 timeout=600,
             )
 
-        self.work(operation, self.received, self.failed)
+        def deliver(callback, value):
+            if self.conversation_id == conversation_id:
+                callback(value)
+            else:
+                self.progress_timer.stop()
+                self.send.setEnabled(True)
+                self.active_run_id = None
+                self.cancel_request.setEnabled(False)
+                self.stage.setText("Готов к запросу")
+                self.refresh()
+
+        self.work(operation, lambda result: deliver(self.received, result),
+                  lambda error: deliver(self.failed, error))
 
     def received(self, result: dict[str, Any]) -> None:
         self.progress_timer.stop()
         self.conversation_id = result["conversation_id"]
         self.add_media_summary(result)
-        self.add_message("assistant", result["text"])
+        inference = (result.get("timings") or {}).get("inference_ms")
+        duration = result.get("duration_ms")
+        timing = ""
+        if inference is not None and (inference or result.get("llm_calls")):
+            timing = f"Модель · {inference / 1000:.2f} с"
+        elif duration is not None:
+            timing = f"Ответ · {duration / 1000:.2f} с"
+        self.add_message("assistant", result["text"], timing)
         self.add_execution_summary(result)
         self.stage.setText("Готово")
         self.active_run_id = None
@@ -1379,6 +1479,35 @@ class EmptyState(QFrame):
         layout.addStretch()
 
 
+class TablePosition:
+    """Restore by stable identity after reordering, sorting and filtering."""
+    def __init__(self, table: QTableWidget):
+        self.table = table
+        self.key = self.identity(table.currentRow())
+        self.offset = table.verticalScrollBar().value()
+        self.horizontal = table.horizontalScrollBar().value()
+
+    def identity(self, index):
+        item = self.table.item(index, 0) if index >= 0 else None
+        if not item:
+            return None
+        row = item.data(Qt.ItemDataRole.UserRole) or {}
+        return row.get("id") or row.get("run_id") or item.text()
+
+    def restore(self, target=None):
+        table = self.table
+        key = target or self.key
+        if key is not None:
+            table.setCurrentCell(-1, -1)
+            for i in range(table.rowCount()):
+                if self.identity(i) == key and not table.isRowHidden(i):
+                    table.selectRow(i)
+                    break
+        if target is None:
+            table.verticalScrollBar().setValue(self.offset)
+            table.horizontalScrollBar().setValue(self.horizontal)
+
+
 class RecordsPage(BasePage):
     def __init__(
         self,
@@ -1398,6 +1527,8 @@ class RecordsPage(BasePage):
     ) -> None:
         super().__init__(client, theme, title, subtitle)
         self.endpoint = endpoint
+        self.target_id = None
+        self.refresh_id = 0
         self.columns = columns
         self.rows: list[dict[str, Any]] = []
         if can_create:
@@ -1447,14 +1578,19 @@ class RecordsPage(BasePage):
         return {}
 
     def refresh(self) -> None:
-        endpoint = self.endpoint
+        self.refresh_id += 1
+        revision = self.refresh_id
         params = self.request_params()
         self.work(
-            lambda: self.client.request("GET", endpoint, params=params),
-            self.render,
+            lambda: self.load_rows(params),
+            lambda rows: self.render(rows) if revision == self.refresh_id else None,
         )
 
+    def load_rows(self, params):
+        return self.client.request("GET", self.endpoint, params=params)
+
     def render(self, rows: list[dict[str, Any]]) -> None:
+        position = TablePosition(self.table)
         self.rows = rows
         statuses = sorted({str(row.get("status")) for row in rows if row.get("status")})
         current = self.status_filter.currentData()
@@ -1477,6 +1613,8 @@ class RecordsPage(BasePage):
         self.table.setSortingEnabled(True)
         self.stack.setCurrentWidget(self.table if rows else self.empty)
         self.apply_filters()
+        position.restore(self.target_id)
+        self.target_id = None
 
     def apply_filters(self) -> None:
         query = self.search.text().strip().casefold()
@@ -1681,13 +1819,35 @@ class TasksPage(RecordsPage):
             "Создайте первую задачу — она будет доступна ассистенту.",
         )
 
+    def request_params(self):
+        row = self.selected() or {}
+        if self.target_id:
+            return self.target_id, self.target_title
+        return row.get("id"), row.get("title")
+
+    def load_rows(self, params):
+        key, title = params
+        rows = super().load_rows({})
+        if key and title and not any(r["id"] == key for r in rows):
+            # A completed task can fall outside the default list after an edit.
+            matches = self.client.request("GET", "/tasks/search", params={
+                "q": title, "include_completed": True, "limit": 100,
+            })
+            rows.extend(r for r in matches if r["id"] == key)
+        return rows
+
     def render(self, rows: list[dict[str, Any]]) -> None:
+        if self.target_id and not any(r["id"] == self.target_id for r in rows):
+            self.target_id = None
+            self.table.setCurrentCell(-1, -1)
+            self.show_error("Связанная задача больше не доступна в списке.")
         for row in rows:
             row["due_display"] = row.get("due_at") or row.get("due_date")
         super().render(rows)
 
     def create_record(self) -> None:
         dialog = TaskDialog(self)
+        dialog.finished.connect(dialog.deleteLater)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         payload = dialog.payload(True)
@@ -2148,6 +2308,7 @@ class MemoryPage(BasePage):
     def render_memories(
         self, rows: list[dict[str, Any]], search: dict[str, Any] | None = None
     ) -> None:
+        position = TablePosition(self.memory_table)
         self.memory_rows = rows
         self.memory_table.setRowCount(len(rows))
         labels = {
@@ -2169,6 +2330,7 @@ class MemoryPage(BasePage):
                 item = QTableWidgetItem(str(value or "—"))
                 item.setData(Qt.ItemDataRole.UserRole, row)
                 self.memory_table.setItem(index, column, item)
+        position.restore()
         if search:
             metrics = search.get("metrics") or {}
             fallback = f"; embeddings: {search.get('embedding_error')}" if search.get("embedding_error") else ""
@@ -2179,8 +2341,13 @@ class MemoryPage(BasePage):
         else:
             self.knowledge_hint.setText(f"Записей: {len(rows)}")
 
-    def create_record(self) -> None:
+    def create_record(self, *, note=False) -> None:
         dialog = MemoryDialog(self)
+        dialog.finished.connect(dialog.deleteLater)
+        if note:
+            dialog.setWindowTitle("Новая заметка")
+            dialog.kind.setCurrentIndex(dialog.kind.findData("note"))
+            dialog.content.setFocus()
         if dialog.exec() == QDialog.DialogCode.Accepted:
             payload = dialog.payload(True)
             if payload["content"]:
@@ -2272,6 +2439,7 @@ class MemoryPage(BasePage):
         )
 
     def render_entities(self, rows: list[dict[str, Any]]) -> None:
+        position = TablePosition(self.entity_table)
         self.entity_rows = rows
         self.entity_table.setRowCount(len(rows))
         selected = self.graph_entity.currentData()
@@ -2296,6 +2464,7 @@ class MemoryPage(BasePage):
                 self.entity_table.setItem(index, column, item)
             self.graph_entity.addItem(str(row.get("name")), row.get("id"))
             self.knowledge_entity.addItem(str(row.get("name")), row.get("id"))
+        position.restore()
         self.graph_entity.setCurrentIndex(max(0, self.graph_entity.findData(selected)))
         self.knowledge_entity.setCurrentIndex(
             max(0, self.knowledge_entity.findData(selected_knowledge))
@@ -3086,6 +3255,7 @@ class CalendarPage(BasePage):
                     }
                 )
         rows.sort(key=lambda item: str(item.get("when") or ""))
+        position = TablePosition(self.table)
         self.rows = rows
         self.table.setRowCount(len(rows))
         for row_index, row in enumerate(rows):
@@ -3101,6 +3271,7 @@ class CalendarPage(BasePage):
                 item = QTableWidgetItem(str(rendered or "—"))
                 item.setData(Qt.ItemDataRole.UserRole, row)
                 self.table.setItem(row_index, column, item)
+        position.restore()
         if not self.integration or not self.integration.get("enabled"):
             self.status.setText(
                 "Google Calendar не подключён. Локальные напоминания продолжают работать. "
@@ -3936,6 +4107,7 @@ class TelegramPage(BasePage):
         )
 
     def render_outbox(self, rows: list[dict[str, Any]]) -> None:
+        position = TablePosition(self.outbox)
         self.outbox.setRowCount(len(rows))
         for row_index, row in enumerate(rows):
             values = (
@@ -3947,6 +4119,8 @@ class TelegramPage(BasePage):
             )
             for column, value in enumerate(values):
                 self.outbox.setItem(row_index, column, QTableWidgetItem(value))
+
+        position.restore()
 
     def selected_outbox_id(self) -> str | None:
         row = self.outbox.currentRow()
@@ -4371,6 +4545,10 @@ class IntegrationsPage(BasePage):
         self.work(operation, self.render)
 
     def render(self, value: dict[str, Any]) -> None:
+        positions = [TablePosition(table) for table in (
+            self.overview_table, self.connected_table, self.mcp_table, self.permission_table,
+        )]
+        agent = self.permission_agent.currentData()
         self.integrations = value["integrations"]
         self.tools = value["tools"]
         self.agents = value["agents"]
@@ -4438,6 +4616,7 @@ class IntegrationsPage(BasePage):
         self.permission_agent.clear()
         for agent in self.agents:
             self.permission_agent.addItem(str(agent.get("name")), agent.get("id"))
+        self.permission_agent.setCurrentIndex(max(0, self.permission_agent.findData(agent)))
         self.permission_table.setRowCount(len(self.tools))
         for index, tool in enumerate(self.tools):
             values = (
@@ -4451,6 +4630,8 @@ class IntegrationsPage(BasePage):
                 item = QTableWidgetItem(str(rendered or "—"))
                 item.setData(Qt.ItemDataRole.UserRole, tool)
                 self.permission_table.setItem(index, column, item)
+        for position in positions:
+            position.restore()
         history = value["history"]
         self.history_table.setRowCount(len(history))
         for index, operation in enumerate(history):
@@ -6258,7 +6439,9 @@ class NavigationSidebar(QWidget):
         super().__init__()
         self.theme = theme
         self.setObjectName("sidebar")
-        self.setFixedWidth(252)
+        self.expanded_width = 252
+        self.setMinimumWidth(222)
+        self.setMaximumWidth(380)
         self.expanded = True
         self.buttons: dict[str, QToolButton] = {}
         self.group_labels: list[QLabel] = []
@@ -6361,8 +6544,18 @@ class NavigationSidebar(QWidget):
         self.core_dot.setToolTip(self.core_text.text())
 
     def toggle(self) -> None:
+        if self.expanded:
+            self.expanded_width = self.width()
         self.expanded = not self.expanded
-        self.setFixedWidth(252 if self.expanded else 76)
+        if self.expanded:
+            self.setMaximumWidth(380)
+            self.setMinimumWidth(222)
+        else:
+            self.setFixedWidth(76)
+        split = self.parentWidget()
+        if isinstance(split, QSplitter):
+            width = self.expanded_width if self.expanded else 76
+            split.setSizes([width, max(1, split.width() - width - split.handleWidth())])
         self.brand.setDirection(
             QBoxLayout.Direction.LeftToRight if self.expanded else QBoxLayout.Direction.TopToBottom
         )
@@ -6390,7 +6583,7 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("Second Mind")
         self.setWindowIcon(application_icon())
         self.resize(1500, 920)
-        self.setMinimumSize(1100, 700)
+        self.setMinimumSize(900, 540)
         root = QWidget()
         root.setObjectName("appRoot")
         body = QHBoxLayout(root)
@@ -6398,8 +6591,14 @@ class MainWindow(QMainWindow):
         body.setSpacing(0)
         self.sidebar = NavigationSidebar(theme)
         self.stack = QStackedWidget()
-        body.addWidget(self.sidebar)
-        body.addWidget(self.stack, 1)
+        self.stack.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        self.navigation = QSplitter()
+        self.navigation.setChildrenCollapsible(False)
+        self.navigation.setHandleWidth(5)
+        self.navigation.addWidget(self.sidebar)
+        self.navigation.addWidget(self.stack)
+        self.navigation.setStretchFactor(1, 1)
+        body.addWidget(self.navigation)
         self.setCentralWidget(root)
         self.dashboard = DashboardPage(client, theme)
         self.updates_page = UpdatesPage(client, theme)
@@ -6409,16 +6608,78 @@ class MainWindow(QMainWindow):
         for page in self.pages.values():
             self.stack.addWidget(page)
         self.sidebar.page_requested.connect(self.open_page)
-        self.dashboard.health_changed.connect(
-            lambda value: self.sidebar.set_core(bool(value.get("online")))
-        )
+        self.pages["workspace"].task_requested.connect(self.open_task)
+        self.dashboard.health_changed.connect(self.show_health)
         self._force_quit = False
         self._create_tray()
         self.notice_timer = QTimer(self)
         self.notice_timer.timeout.connect(self.pages["automations"].poll)
         self.notice_timer.start(15000)
-        self.open_page("overview")
-        QTimer.singleShot(2500, self.updates_page.start_automatic_checks)
+        self.settings = theme.settings
+        self.tab_controls = {}
+        for key, page in self.pages.items():
+            tabs = page.findChild(QTabWidget) or page.findChild(QTabBar)
+            if tabs:
+                self.tab_controls[key] = tabs
+                index = self.settings.value(f"ui/tabs/{key}", 0, type=int)
+                if 0 <= index < tabs.count():
+                    tabs.setCurrentIndex(index)
+        state = self.settings.value("ui/geometry")
+        if state:
+            self.restoreGeometry(state)
+        self.fit_screen()
+        for screen in theme.app.screens():
+            self.watch_screen(screen)
+        theme.app.screenAdded.connect(self.watch_screen)
+        theme.app.screenRemoved.connect(self.fit_screen)
+        theme.app.aboutToQuit.connect(self.save_state)
+        width = max(222, min(380, self.settings.value("ui/sidebar", 252, type=int)))
+        if self.settings.value("ui/collapsed", False, type=bool):
+            self.sidebar.toggle()
+            self.sidebar.expanded_width = width
+            width = 76
+        self.navigation.setSizes([width, max(1, self.width() - width - self.navigation.handleWidth())])
+        state = self.settings.value("ui/workspaceSplit")
+        if state:
+            self.pages["workspace"].split.restoreState(state)
+        page = self.settings.value("ui/page", "overview")
+        self.open_page(page if page in self.pages else "overview")
+        QTimer.singleShot(2500, self.updates_page, self.updates_page.start_automatic_checks)
+
+    def save_state(self):
+        store = self.settings
+        store.setValue("ui/geometry", self.saveGeometry())
+        store.setValue("ui/page", self.current_page)
+        store.setValue("ui/collapsed", not self.sidebar.expanded)
+        store.setValue("ui/sidebar", self.sidebar.width() if self.sidebar.expanded else self.sidebar.expanded_width)
+        store.setValue("ui/workspaceSplit", self.pages["workspace"].split.saveState())
+        for key, tabs in self.tab_controls.items():
+            store.setValue(f"ui/tabs/{key}", tabs.currentIndex())
+        store.sync()
+
+    def watch_screen(self, screen):
+        screen.availableGeometryChanged.connect(self.fit_screen)
+        screen.geometryChanged.connect(self.fit_screen)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        QTimer.singleShot(0, self, self.fit_screen)
+
+    def fit_screen(self):
+        if self.isMaximized() or self.isFullScreen() or self.isMinimized():
+            return
+        frame = self.frameGeometry()
+        screen = QGuiApplication.screenAt(frame.center()) or QGuiApplication.primaryScreen()
+        if not screen:
+            return
+        area = screen.availableGeometry()
+        width = max(1, area.width() - max(0, frame.width() - self.width()))
+        height = max(1, area.height() - max(0, frame.height() - self.height()))
+        self.setMinimumSize(min(900, width), min(540, height))
+        self.resize(min(width, self.width()), min(height, self.height()))
+        frame = self.frameGeometry()
+        self.move(max(area.left(), min(frame.left(), area.right() - frame.width() + 1)),
+                  max(area.top(), min(frame.top(), area.bottom() - frame.height() + 1)))
 
     def _create_pages(self) -> dict[str, BasePage]:
         from .automation_ui import AutomationPage
@@ -6512,13 +6773,19 @@ class MainWindow(QMainWindow):
         self.tray = QSystemTrayIcon(application_icon(), self)
         self.tray.setToolTip("Second Mind")
         menu = QMenu(self)
-        show = QAction("Открыть Second Mind", self)
-        show.triggered.connect(self.show_normal)
-        quit_action = QAction("Закрыть интерфейс", self)
-        quit_action.triggered.connect(self.quit_gui)
-        menu.addAction(show)
+        menu.addAction("Открыть Second Mind", self.show_normal)
         menu.addSeparator()
-        menu.addAction(quit_action)
+        menu.addAction("Новый диалог", lambda: self.quick_action("assistant"))
+        menu.addAction("Быстро добавить задачу", lambda: self.quick_action("tasks"))
+        menu.addAction("Быстро добавить заметку", lambda: self.quick_action("memory"))
+        menu.addSeparator()
+        self.core_status = menu.addAction("Core · проверка", lambda: self.quick_action("overview"))
+        self.telegram_status = menu.addAction("Telegram · проверка", lambda: self.quick_action("telegram"))
+        menu.aboutToShow.connect(self.dashboard.refresh)
+        menu.addAction("Приостановить фоновую активность", self.pause_background)
+        menu.addAction("Настройки", lambda: self.quick_action("settings"))
+        menu.addSeparator()
+        menu.addAction("Выход", self.quit_gui)
         self.tray.setContextMenu(menu)
         self.tray.activated.connect(
             lambda reason: self.show_normal()
@@ -6527,9 +6794,50 @@ class MainWindow(QMainWindow):
         )
         self.tray.show()
 
+    def show_health(self, health):
+        online = bool(health.get("online"))
+        self.sidebar.set_core(online)
+        self.core_status.setText("Core · " + ("работает" if online else "недоступен"))
+        tg = health.get("telegram")
+        status = "нет данных"
+        if tg:
+            status = "работает" if tg.get("running") else "остановлен" if tg.get("configured") else "не настроен"
+        self.telegram_status.setText("Telegram · " + status)
+
+    def pause_background(self):
+        workspace = self.pages["workspace"]
+
+        def stopped(_state):
+            self.tray.showMessage("Second Mind", "Фон остановлен. Возобновить можно на вкладке «Фон».")
+            if workspace.isVisible():
+                workspace.refresh()
+
+        workspace.send("stop_background_activity", callback=stopped)
+
+    def quick_action(self, key):
+        self.show_normal()
+        self.open_page(key)
+        page = self.pages[key]
+        if key == "assistant":
+            page.new_conversation()
+        elif key == "tasks":
+            page.create_record()
+        elif key == "memory":
+            page.tabs.setCurrentIndex(1)
+            page.create_record(note=True)
+
+    def open_task(self, key, title):
+        page = self.pages["tasks"]
+        page.search.clear()
+        page.status_filter.setCurrentIndex(0)
+        page.target_id = key
+        page.target_title = title
+        self.open_page("tasks")
+
     def open_page(self, key: str) -> None:
         page = self.pages.get(key)
         if page:
+            self.current_page = key
             self.sidebar.select(key)
             self.stack.setCurrentWidget(page)
             page.refresh()
@@ -6547,6 +6855,7 @@ class MainWindow(QMainWindow):
         QApplication.quit()
 
     def closeEvent(self, event: Any) -> None:
+        self.save_state()
         if self._force_quit:
             event.accept()
         else:

@@ -4,15 +4,17 @@
 
 [English documentation](README.en.md) · [Архитектура](docs/architecture.md) · [Интеграции](docs/integration-manager.md) · [Google Calendar](docs/google-calendar.md) · [MCP Client](docs/mcp-client.md) · [Roadmap](ROADMAP.md) · [Безопасность](SECURITY.md)
 
-## Обновление 0.10.1
+## Обновление 0.10.2
 
-[Скачать установщик для Windows](https://github.com/markKikhtenko/second-mind/releases/download/v0.10.1/Second-Mind-Setup-0.10.1.exe) · [Варианты знака и размеры](docs/design/README.md)
+[Скачать установщик для Windows](https://github.com/markKikhtenko/second-mind/releases/download/v0.10.2/Second-Mind-Setup-0.10.2.exe) · [Варианты знака и размеры](docs/design/README.md)
 
-У Second Mind новая иконка. При обновлении установщик заменяет файл значка и уведомляет Проводник. Ярлык остаётся на своём месте. На небольших экранах список разделов теперь прокручивается отдельно от логотипа и статуса Core. Переименование цели через API сохраняет её связи с задачами и проектом.
+В карточках целей и проектов можно отмечать задачи, следить за прогрессом и переходить к связанным записям. Desktop запоминает раздел, вкладки и положение окна. В ассистенте Enter отправляет сообщение, Shift+Enter добавляет строку. Из трея можно открыть новый диалог, добавить задачу или заметку и приостановить фон. Иконка версии 0.10.1 сохранена.
 
 | Тёмная тема | Светлая тема |
 | --- | --- |
-| [![Цели и поручения в тёмной теме](docs/screenshots/v0.10.1/dark.png)](docs/screenshots/v0.10.1/dark.png) | [![Цели и поручения в светлой теме](docs/screenshots/v0.10.1/light.png)](docs/screenshots/v0.10.1/light.png) |
+| [![Цели](docs/screenshots/v0.10.2/goals-dark.png)](docs/screenshots/v0.10.2/goals-dark.png) | [![Цели](docs/screenshots/v0.10.2/goals-light.png)](docs/screenshots/v0.10.2/goals-light.png) |
+| [![Проекты](docs/screenshots/v0.10.2/projects-dark.png)](docs/screenshots/v0.10.2/projects-dark.png) | [![Проекты](docs/screenshots/v0.10.2/projects-light.png)](docs/screenshots/v0.10.2/projects-light.png) |
+| [![Ассистент](docs/screenshots/v0.10.2/assistant-dark.png)](docs/screenshots/v0.10.2/assistant-dark.png) | [![Ассистент](docs/screenshots/v0.10.2/assistant-light.png)](docs/screenshots/v0.10.2/assistant-light.png) |
 
 ## Цели и поручения в 0.10.0
 
@@ -115,7 +117,7 @@
 
 ## Установка Windows
 
-Скачайте `Second-Mind-Setup-0.10.1.exe` из [GitHub Releases](https://github.com/markKikhtenko/second-mind/releases). Python и командная строка не нужны. Установщик включает Core, Desktop, входящий и исходящий MCP, модуль обновления, библиотеку Skills и остальные зависимости.
+Скачайте `Second-Mind-Setup-0.10.2.exe` из [GitHub Releases](https://github.com/markKikhtenko/second-mind/releases). Python и командная строка не нужны. Установщик включает Core, Desktop, входящий и исходящий MCP, модуль обновления, библиотеку Skills и остальные зависимости.
 
 Установщик создаёт ярлык в меню «Пуск», предлагает ярлык рабочего стола и автозапуск Core. При обновлении существующие ярлыки и автозапуск не пересоздаются и не меняются; удалённый пользователем ярлык не возвращается. Программа устанавливается для текущего пользователя, а данные находятся отдельно в `%LOCALAPPDATA%\Second Mind\Second Mind`, поэтому обычная переустановка или удаление приложения их не стирает.
 
@@ -171,7 +173,7 @@ GUI запускает Core отдельным фоновым процессом
 
 Входящий MCP Server использует тот же Tool Registry, строгие схемы и backend-политики, что Desktop и Telegram. Исходящий клиент настраивается в Integration Center; внешние tools имеют namespaced IDs и не назначаются агентам автоматически. Second Mind не вызывает недокументированные API Bionic: совместимость обеспечивается стандартными `SKILL.md`, OpenAI-compatible tool calling LM Studio Runtime и официальным MCP SDK.
 
-## Границы v0.10.1
+## Границы v0.10.2
 
 Релиз не добавляет облачное интеллектуальное ядро, автономное управление компьютером, браузерного агента, микросервисы или серверную СУБД. MCP stdio управляется как дочерний процесс, но не изолируется полноценной Windows sandbox. Реальная Google-интеграция требует OAuth Client пользователя; отсутствие этих данных не подменяется mock-успехом. OCR встроен. Сложные таблицы, рукопись и распознавание мелких символов требуют ручной сверки. Поддержка Vision зависит от Runtime и результата контрольного теста.
 
