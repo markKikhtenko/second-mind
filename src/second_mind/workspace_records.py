@@ -52,7 +52,11 @@ def save_goal(c, g):
     stamp = now()
     original = getattr(g, "original", "") or g.title
     if hasattr(g, "id"):
-        original = one(c, "SELECT original FROM goals WHERE id=?", key)["original"]
+        previous = goal(c, key, history=False)
+        original = previous["original"]
+        # A partial edit must not replace omitted fields or links with schema defaults.
+        values = {field: previous[field] for field in type(g).model_fields}
+        g = type(g).model_validate(values | g.model_dump(exclude_unset=True))
     data = g.model_dump(exclude={"id", "original", "title", "status", "project_id", *LINKS})
     c.execute(
         """INSERT INTO goals VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET

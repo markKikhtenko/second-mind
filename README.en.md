@@ -1,8 +1,18 @@
-# Second Mind
+# <img src="src/second_mind/assets/app-icon.png" width="48" alt=""> Second Mind
 
 Second Mind is a local-first personal AI assistant for Windows. It combines an independent Core service, a modern PySide6 desktop application, Telegram, durable memory, tasks, document processing, local speech recognition and an MCP server.
 
 [Русская документация](README.md) · [Architecture](docs/architecture.md) · [Storage](docs/storage.md) · [Roadmap](ROADMAP.md) · [Security](SECURITY.md)
+
+## Version 0.10.1
+
+[Download for Windows](https://github.com/markKikhtenko/second-mind/releases/download/v0.10.1/Second-Mind-Setup-0.10.1.exe) · [Icon designs and sizes](docs/design/README.md)
+
+Setup updates the icon in place and asks Explorer to refresh it. The desktop shortcut stays where you put it. On smaller screens the navigation list now scrolls independently of the logo and Core status. Renaming a goal through the API preserves its project and task links.
+
+| Dark theme | Light theme |
+| --- | --- |
+| [![Goals in dark mode](docs/screenshots/v0.10.1/dark.png)](docs/screenshots/v0.10.1/dark.png) | [![Goals in light mode](docs/screenshots/v0.10.1/light.png)](docs/screenshots/v0.10.1/light.png) |
 
 ## Version 0.10.0 · Autonomous Personal Assistant
 
@@ -84,7 +94,7 @@ Version 0.6.0 adds Integration Center, secure desktop OAuth, Google Calendar, an
 
 ## Windows installation
 
-Download `Second-Mind-Setup-0.10.0.exe` from [GitHub Releases](https://github.com/markKikhtenko/second-mind/releases). Python is not required. Setup bundles Core, Desktop, inbound/outbound MCP support, the Skill library, the detached updater and all HTTP, TLS and SOCKS runtime dependencies. Existing shortcuts and autostart state are left untouched during an update.
+Download `Second-Mind-Setup-0.10.1.exe` from [GitHub Releases](https://github.com/markKikhtenko/second-mind/releases). Python is not required. Setup bundles Core, Desktop, inbound/outbound MCP support, the Skill library, the detached updater and all HTTP, TLS and SOCKS runtime dependencies. Existing shortcuts and autostart state are left untouched during an update.
 
 Program files are installed per user. Data remains under `%LOCALAPPDATA%\Second Mind\Second Mind`, so normal reinstall and uninstall preserve the database, attachments and settings.
 

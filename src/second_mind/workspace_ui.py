@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .desktop import BasePage, local_datetime
+from .desktop import BasePage, local_datetime, local_due
 from .ui_theme import Card, MetricCard
 
 GOALS = {
@@ -220,6 +220,7 @@ class WorkspacePage(BasePage):
         split = QSplitter()
         self.layout.addWidget(split, 1)
         self.list = QListWidget()
+        self.list.setFrameShape(QListWidget.Shape.NoFrame)
         self.list.setWordWrap(True)
         self.list.currentRowChanged.connect(self.display)
         split.addWidget(self.list)
@@ -312,13 +313,13 @@ class WorkspacePage(BasePage):
                 self.bar.addWidget(self.button(text, icon, lambda: fn()))
 
         if tab == "goals":
-            add("Новая цель", lambda: self.edit("goal", {}), "add")
+            add("Новая цель", lambda: self.edit("goal", {}), "plus")
             add("Изменить", lambda: self.edit("goal", self.selected()))
         if tab == "projects":
-            add("Добавить этап или вопрос", lambda: self.edit("milestone", {}), "add")
+            add("Добавить этап или вопрос", lambda: self.edit("milestone", {}), "plus")
             add("Изменить этап", self.pick_stage)
         if tab in ("research", "assignments"):
-            add("Создать", lambda: self.edit("job", {}), "add")
+            add("Создать", lambda: self.edit("job", {}), "plus")
             add(
                 "Изменить",
                 lambda: self.edit("job", self.full["plan"]["input"]) if self.full else None,
@@ -331,7 +332,7 @@ class WorkspacePage(BasePage):
             if tab == "research":
                 add("Повторить", lambda: self.command("recheck_research"))
         if tab == "decisions":
-            add("Сравнить варианты", lambda: self.edit("decision", {}), "add")
+            add("Сравнить варианты", lambda: self.edit("decision", {}), "plus")
             add("Пересмотреть", lambda: self.edit("decision", self.selected()))
         if tab == "initiatives":
             add("Найти", lambda: self.send("scan_initiatives"), "refresh")
@@ -797,7 +798,7 @@ def describe(tab, r):
             ("original", "Исходный запрос"),
         ):
             if r[k]:
-                lines.append(title + " · " + r[k])
+                lines.append(title + " · " + (local_due(r[k]) if k == "due" else r[k]))
         lines.append("")
         section(
             "Задачи",
@@ -825,7 +826,7 @@ def describe(tab, r):
                 + " · "
                 + m["title"]
                 + " "
-                + (m["due"] or "")
+                + (local_due(m["due"]) if m["due"] else "")
                 for m in r["plan"]
             ],
         )

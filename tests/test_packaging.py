@@ -2,6 +2,22 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from PIL import Image
+
+
+def test_windows_icon_frames_and_build_inputs() -> None:
+    root = Path(__file__).parents[1]
+    assets = root / "src" / "second_mind" / "assets"
+    ico = assets / "app-icon.ico"
+    assert ico.read_bytes() == (root / "packaging" / "app-icon.ico").read_bytes()
+    with Image.open(ico) as icon, Image.open(assets / "app-icon.png") as png:
+        assert icon.ico.sizes() == {(n, n) for n in (16, 20, 24, 32, 40, 48, 64, 128, 256)}
+        assert icon.size == png.size == (256, 256)
+        assert icon.convert("RGBA").tobytes() == png.convert("RGBA").tobytes()
+        for size in icon.ico.sizes():
+            frame = icon.ico.getimage(size)
+            assert frame.size == size and frame.getextrema()[3] == (0, 255)
+
 
 def test_installer_upgrade_test_never_uses_real_local_appdata() -> None:
     script = (
@@ -25,7 +41,10 @@ def test_in_place_update_preserves_shortcuts_and_autostart() -> None:
     assert "Check: ShouldApplyInitialOptions" in installer
     assert "RegKeyExists(HKCU, UninstallKey)" in installer
     assert "RegKeyExists(HKLM, UninstallKey)" in installer
-    assert "ExpandConstant('{app}" not in installer
+    initialize = installer.split("procedure InitializeWizard();")[1].split("end;")[0]
+    assert "ExpandConstant('{app}" not in initialize
+    assert "SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, Path, 0)" in installer
+    assert "SHCNE_ASSOCCHANGED" not in installer
     assert '"/TASKS=",' in updater
 
     installer_test = (root / "packaging" / "test_installer.ps1").read_text(

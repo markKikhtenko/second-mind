@@ -4,6 +4,19 @@ All notable changes follow Keep a Changelog. Versions use Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.10.1] - 2027-01-01
+
+### Changed
+
+- Updated the [Second Mind icon](docs/design/README.md) across the Windows executables, Setup, uninstaller and Desktop. The 16, 20 and 24 px frames use a larger mark with simpler shading.
+- Setup now requests a targeted Explorer refresh while preserving the existing desktop shortcut and its location.
+
+### Fixed
+
+- The sidebar keeps the logo, collapse button and Core status visible in small windows. Navigation icons follow theme changes, and the tray can restore a minimized window.
+- Workspace actions use the correct icons. Goal and milestone dates use the local day-month-year format.
+- Partial goal edits preserve omitted fields and links. Explicitly clearing fields still works.
+
 ## [0.10.0] - 2026-12-18
 
 ### Added

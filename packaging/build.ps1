@@ -32,6 +32,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Icon generation failed with exit code $LASTEXITCODE" }
 
     & $Python -m PyInstaller --noconfirm --clean --windowed --onedir --name second-mind-core `
+        --icon packaging/app-icon.ico `
         --add-data "skills;skills" `
         --add-data "src/second_mind/tessdata;second_mind/tessdata" `
         --add-data "$WheelRoot/tesserocr.libs;tesserocr.libs" --collect-all pypdfium2_raw `
@@ -51,6 +52,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Desktop build failed with exit code $LASTEXITCODE" }
 
     & $Python -m PyInstaller --noconfirm --clean --onedir --name second-mind-mcp `
+        --icon packaging/app-icon.ico `
         --hidden-import keyring.backends.Windows --hidden-import aiohttp_socks `
         --hidden-import python_socks --collect-data certifi --collect-data tzdata `
         --add-data "src/second_mind/tessdata;second_mind/tessdata" `
@@ -61,6 +63,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "MCP build failed with exit code $LASTEXITCODE" }
 
     & $Python -m PyInstaller --noconfirm --clean --windowed --onefile --name second-mind-updater `
+        --icon packaging/app-icon.ico `
         packaging/updater_main.py
     if ($LASTEXITCODE -ne 0) { throw "Updater build failed with exit code $LASTEXITCODE" }
 

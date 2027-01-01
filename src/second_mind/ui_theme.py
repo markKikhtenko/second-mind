@@ -86,6 +86,8 @@ LIGHT = Palette(
 
 
 ICON_PATHS: dict[str, str] = {
+    "stop": '<rect x="5" y="5" width="14" height="14" rx="2"/>',
+    "play": '<path d="M7 4l13 8-13 8Z"/>',
     "automations": '<rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/><path d="M6 10v5q0 3 3 3h5M14 6h7M17.5 2.5v7"/>',
     "overview": '<rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/>',
     "assistant": '<path d="M21 12a8 8 0 0 1-8 8H7l-4 2 1.4-4.2A8.5 8.5 0 1 1 21 12Z"/><path d="M8 12h.01M12 12h.01M16 12h.01"/>',
@@ -154,7 +156,7 @@ QLabel#brandVersion, QLabel[role="muted"] {{ color: {p.muted}; }}
 QLabel#pageTitle {{ font-size: 26px; font-weight: 700; }}
 QLabel#pageSubtitle {{ color: {p.muted}; font-size: 13px; }}
 QLabel#sectionTitle {{ font-size: 15px; font-weight: 650; }}
-QLabel#eyebrow {{ color: {p.subtle}; font-size: 10px; font-weight: 700; letter-spacing: 1px; }}
+QLabel#eyebrow {{ color: {p.muted}; font-size: 10px; font-weight: 700; letter-spacing: 1px; }}
 QFrame#card, QFrame[card="true"] {{
   background: {p.surface}; border: 1px solid {p.border}; border-radius: 12px;
 }}
@@ -177,6 +179,7 @@ QPushButton[kind="ghost"], QToolButton[kind="ghost"] {{
 QPushButton[kind="ghost"]:hover, QToolButton[kind="ghost"]:hover {{ background: {p.elevated}; color: {p.text}; }}
 QPushButton[kind="danger"] {{ background: {p.danger_soft}; color: {p.danger}; border-color: {p.danger_soft}; }}
 QPushButton[kind="danger"]:hover {{ border-color: {p.danger}; }}
+QToolButton#navToggle {{ min-height: 0; padding: 0; }}
 QToolButton#navButton {{
   background: transparent; color: {p.muted}; border: 0; border-radius: 8px;
   min-height: 36px; padding: 0 10px; text-align: left; font-weight: 500;
@@ -204,6 +207,7 @@ QTableWidget, QTableView {{
 QTableWidget::item, QTableView::item {{ padding: 8px; border-bottom: 1px solid {p.border}; }}
 QHeaderView::section {{ background: {p.elevated}; color: {p.muted}; border: 0; border-bottom: 1px solid {p.border}; padding: 9px; font-weight: 650; }}
 QScrollArea {{ border: 0; background: transparent; }}
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: transparent; }}
 QScrollBar:vertical {{ background: transparent; width: 10px; margin: 2px; }}
 QScrollBar::handle:vertical {{ background: {p.border_strong}; min-height: 32px; border-radius: 4px; }}
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}

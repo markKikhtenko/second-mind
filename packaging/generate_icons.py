@@ -35,7 +35,9 @@ def render_windows_icon(svg: Path, destination: Path) -> None:
         buffer = QBuffer(data)
         if not buffer.open(QIODevice.OpenModeFlag.WriteOnly):
             raise RuntimeError("Cannot create an in-memory PNG buffer.")
-        if not rasterize(svg, size).save(buffer, "PNG"):
+        # Windows selects these frames for the tray and small window icons.
+        source = svg.with_name("app-icon-small.svg") if size <= 24 else svg
+        if not rasterize(source, size).save(buffer, "PNG"):
             raise RuntimeError(f"Cannot render {size}px icon frame.")
         buffer.close()
         frames.append((size, bytes(data)))

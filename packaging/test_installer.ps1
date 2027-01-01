@@ -238,7 +238,7 @@ try {
         Invoke-RestMethod -Method Post -Uri "$ApiBaseUrl/api/tasks" `
             -ContentType "application/json" -Body '{"title":"upgrade-preservation-marker"}' | Out-Null
         Invoke-RestMethod -Method Patch -Uri "$ApiBaseUrl/api/settings" `
-            -ContentType "application/json" -Body '{"setup_completed":true}' | Out-Null
+            -ContentType "application/json" -Body '{"setup_completed":true,"llm_model":"upgrade-marker","llm_warmup_on_start":false,"telegram_allowed_user_ids":[123456]}' | Out-Null
         $UpgradeDatabase = Join-Path $UpgradeData "second-mind.db"
         if (-not (Test-Path -LiteralPath $UpgradeDatabase)) {
             throw "Previous version did not create its database in the isolated profile."
@@ -247,6 +247,11 @@ try {
 
         Install-SecondMind $CurrentInstaller $true
         if ($TestShortcutIdentity) {
+            $ExpectedIcon = Get-FileHash -LiteralPath (Join-Path $PSScriptRoot "app-icon.ico")
+            $InstalledIcon = Get-FileHash -LiteralPath (Join-Path $InstallDir "app-icon.ico")
+            if ($ExpectedIcon.Hash -ne $InstalledIcon.Hash) {
+                throw "Upgrade did not replace the icon at the existing shortcut's path."
+            }
             if (-not (Test-Path -LiteralPath $DesktopShortcut)) {
                 throw "Upgrade removed the existing desktop shortcut."
             }
@@ -262,7 +267,7 @@ try {
                 throw "Upgrade changed the user-managed autostart value."
             }
             Remove-Item -LiteralPath $DesktopShortcut -Force
-            Install-SecondMind $CurrentInstaller $true
+            Install-SecondMind $CurrentInstaller $true "desktopicon"
             if (Test-Path -LiteralPath $DesktopShortcut) {
                 throw "In-place update recreated a shortcut removed by the user."
             }
@@ -283,6 +288,10 @@ try {
         }
         if (-not $settings.setup_completed) {
             throw "Upgrade did not preserve settings."
+        }
+        if ($settings.llm_model -ne "upgrade-marker" -or $settings.llm_warmup_on_start -or
+            $settings.telegram_allowed_user_ids -notcontains 123456) {
+            throw "Upgrade did not preserve model and Telegram configuration."
         }
         Stop-Core
         Uninstall-SecondMind

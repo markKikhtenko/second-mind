@@ -354,10 +354,26 @@ def test_all_desktop_pages_construct_and_themes_apply() -> None:
     assert window.pages['workspace'].tabs.count() == 8
     assert 'profile' in window.pages
     assert set(window.sidebar.buttons) == set(window.pages)
+    window.resize(1100, 700)
+    app.processEvents()
+    sidebar = window.sidebar
+    assert sidebar.scroll.verticalScrollBar().maximum() > 0
+    assert sidebar.core_text.height() >= sidebar.core_text.fontMetrics().height()
+    assert not window.tray.icon().pixmap(16, 16).isNull()
+    assert window.tray.contextMenu() is not None
+    sidebar.toggle()
+    app.processEvents()
+    assert sidebar.core_text.isHidden() and sidebar.brand_text.isHidden()
+    assert sidebar.rect().contains(sidebar.collapse.geometry())
+    sidebar.toggle()
+    app.processEvents()
+    assert sidebar.core_text.isVisible()
+    sidebar.set_core(True)
     window.open_page("storage")
     assert window.stack.currentWidget() is window.pages["storage"]
     theme.set_mode("light")
     assert theme.dark is False
+    assert LIGHT.success in sidebar.core_dot.styleSheet()
     window.updates_page.start_automatic_checks()
     for _ in range(60):
         if ("GET", "/updates/check") in client.calls:

@@ -56,6 +56,20 @@ async def test_goal_progress_project_and_initiative(container):
     assert (await call("get_workspace"))["projects"]
 
 
+async def test_goal_rename_preserves_unset_fields_and_allows_explicit_clear(container):
+    goal, project = await bike(container)
+    rename = dict(id=goal["id"], title="Собрать шоссейный велосипед")
+    updated = await container.workspace.owner("update_goal", rename)
+    assert updated["title"] == rename["title"]
+    assert updated["project_id"] == project["id"]
+    for field in ("status", "constraints", "task", "original", "progress"):
+        assert updated[field] == goal[field]
+    cleared = await container.workspace.owner(
+        "update_goal", dict(**rename, task=[], constraints="", project_id=None)
+    )
+    assert not cleared["task"] and not cleared["constraints"] and cleared["project_id"] is None
+
+
 async def test_reflection_revocation(container):
     c = container
     await c.agent_engine.initialize()

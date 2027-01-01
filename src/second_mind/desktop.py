@@ -50,6 +50,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
+    QBoxLayout,
     QButtonGroup,
     QCheckBox,
     QComboBox,
@@ -6266,9 +6267,11 @@ class NavigationSidebar(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(10, 12, 10, 10)
         layout.setSpacing(3)
-        brand = QHBoxLayout()
+        self.brand = QHBoxLayout()
+        self.brand.setSpacing(8)
         logo = QLabel()
-        logo.setPixmap(application_icon().pixmap(34, 34))
+        logo.setPixmap(application_icon().pixmap(QSize(36, 36), self.devicePixelRatioF()))
+        logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.brand_text = QWidget()
         names = QVBoxLayout(self.brand_text)
         names.setContentsMargins(0, 0, 0, 0)
@@ -6281,26 +6284,34 @@ class NavigationSidebar(QWidget):
         names.addWidget(version)
         self.collapse = QToolButton()
         self.collapse.setProperty("kind", "ghost")
-        self.collapse.setIcon(svg_icon("collapse", theme.palette.muted))
+        self.collapse.setObjectName("navToggle")
         self.collapse.setFixedSize(32, 32)
         self.collapse.clicked.connect(self.toggle)
-        brand.addWidget(logo)
-        brand.addWidget(self.brand_text, 1)
-        brand.addWidget(self.collapse)
-        layout.addLayout(brand)
-        layout.addSpacing(12)
+        self.brand.addWidget(logo)
+        self.brand.addWidget(self.brand_text, 1)
+        self.brand.addWidget(self.collapse, 0, Qt.AlignmentFlag.AlignCenter)
+        layout.addLayout(self.brand)
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        links = QWidget()
+        navigation = QVBoxLayout(links)
+        navigation.setContentsMargins(0, 0, 0, 0)
+        navigation.setSpacing(3)
+        self.scroll.setWidget(links)
+        layout.addWidget(self.scroll, 1)
         for group_name, entries in NAVIGATION:
             label = QLabel(group_name)
             label.setObjectName("eyebrow")
             label.setContentsMargins(9, 11, 0, 4)
             self.group_labels.append(label)
-            layout.addWidget(label)
-            for key, title, icon, planned in entries:
+            navigation.addWidget(label)
+            for key, title, _icon, planned in entries:
                 button = QToolButton()
                 button.setObjectName("navButton")
                 button.setCheckable(True)
                 button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-                button.setIcon(svg_icon(icon, theme.palette.muted))
+                button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
                 button.setIconSize(QSize(19, 19))
                 button.setText(title + ("  ·  скоро" if planned else ""))
                 button.setToolTip(title)
@@ -6309,33 +6320,54 @@ class NavigationSidebar(QWidget):
                 )
                 self.buttons[key] = button
                 self.button_group.addButton(button)
-                layout.addWidget(button)
-        layout.addStretch()
+                navigation.addWidget(button)
+        navigation.addStretch()
         status = QFrame()
         status.setObjectName("subtleCard")
         status_layout = QHBoxLayout(status)
         status_layout.setContentsMargins(10, 8, 10, 8)
         self.core_dot = QLabel("●")
+        self.core_dot.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.core_dot.setStyleSheet(f"color:{theme.palette.warning};")
         self.core_text = QLabel("Core: проверка")
         self.core_text.setProperty("role", "muted")
         status_layout.addWidget(self.core_dot)
         status_layout.addWidget(self.core_text, 1)
         layout.addWidget(status)
+        self.online: bool | None = None
+        theme.changed.connect(self.refresh_colors)
+        self.refresh_colors()
+
+    def refresh_colors(self) -> None:
+        palette = self.theme.palette
+        for _, entries in NAVIGATION:
+            for key, _, icon, _ in entries:
+                self.buttons[key].setIcon(svg_icon(icon, palette.muted))
+        self.collapse.setIcon(svg_icon("collapse" if self.expanded else "expand", palette.muted))
+        self.collapse.setToolTip("Свернуть меню" if self.expanded else "Развернуть меню")
+        if self.online is not None:
+            self.set_core(self.online)
 
     def select(self, key: str) -> None:
         if key in self.buttons:
             self.buttons[key].setChecked(True)
+            self.scroll.ensureWidgetVisible(self.buttons[key], 0, 4)
 
     def set_core(self, online: bool) -> None:
+        self.online = online
         color = self.theme.palette.success if online else self.theme.palette.danger
         self.core_dot.setStyleSheet(f"color:{color};")
         self.core_text.setText("Core: работает" if online else "Core: недоступен")
+        self.core_dot.setToolTip(self.core_text.text())
 
     def toggle(self) -> None:
         self.expanded = not self.expanded
-        self.setFixedWidth(252 if self.expanded else 68)
+        self.setFixedWidth(252 if self.expanded else 76)
+        self.brand.setDirection(
+            QBoxLayout.Direction.LeftToRight if self.expanded else QBoxLayout.Direction.TopToBottom
+        )
         self.brand_text.setVisible(self.expanded)
+        self.core_text.setVisible(self.expanded)
         for label in self.group_labels:
             label.setVisible(self.expanded)
         for button in self.buttons.values():
@@ -6344,11 +6376,7 @@ class NavigationSidebar(QWidget):
                 if self.expanded
                 else Qt.ToolButtonStyle.ToolButtonIconOnly
             )
-        self.collapse.setIcon(
-            svg_icon(
-                "collapse" if self.expanded else "expand", self.theme.palette.muted
-            )
-        )
+        self.refresh_colors()
 
 
 class MainWindow(QMainWindow):
@@ -6482,7 +6510,8 @@ class MainWindow(QMainWindow):
 
     def _create_tray(self) -> None:
         self.tray = QSystemTrayIcon(application_icon(), self)
-        menu = QMenu()
+        self.tray.setToolTip("Second Mind")
+        menu = QMenu(self)
         show = QAction("Открыть Second Mind", self)
         show.triggered.connect(self.show_normal)
         quit_action = QAction("Закрыть интерфейс", self)
@@ -6506,7 +6535,10 @@ class MainWindow(QMainWindow):
             page.refresh()
 
     def show_normal(self) -> None:
-        self.show()
+        if self.isMinimized():
+            self.showNormal()
+        else:
+            self.show()
         self.raise_()
         self.activateWindow()
 

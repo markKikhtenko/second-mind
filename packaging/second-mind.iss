@@ -1,6 +1,6 @@
 #define MyAppName "Second Mind"
 #ifndef MyAppVersion
-  #define MyAppVersion "0.10.0"
+  #define MyAppVersion "0.10.1"
 #endif
 #define MyAppPublisher "Second Mind Contributors"
 #define MyAppExeName "second-mind-desktop.exe"
@@ -98,6 +98,31 @@ begin
     'Software\Microsoft\Windows\CurrentVersion\Uninstall\{C79AF758-B96B-40A0-AF5C-684274A3358B}_is1';
   ExistingInstallation := RegKeyExists(HKCU, UninstallKey) or
     RegKeyExists(HKLM, UninstallKey);
+end;
+
+procedure SHChangeNotify(EventId: Integer; Flags: Cardinal; Item: String; Reserved: Integer);
+  external 'SHChangeNotify@shell32.dll stdcall';
+
+const
+  SHCNE_UPDATEITEM = $00002000;
+  SHCNF_PATHW = $0005;
+
+procedure NotifyIconChange(Path: String);
+begin
+  if FileExists(Path) then
+    SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, Path, 0);
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+  begin
+    { Notify Explorer about the replaced icon and its consumers in place. }
+    NotifyIconChange(ExpandConstant('{app}\app-icon.ico'));
+    NotifyIconChange(ExpandConstant('{app}\second-mind-desktop\{#MyAppExeName}'));
+    NotifyIconChange(ExpandConstant('{autodesktop}\Second Mind.lnk'));
+    NotifyIconChange(ExpandConstant('{group}\Second Mind.lnk'));
+  end;
 end;
 
 function InitializeUninstall(): Boolean;

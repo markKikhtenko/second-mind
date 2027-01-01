@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="tile" x2="0" y2="1">
+      <stop stop-color="#292c39"/>
+      <stop offset="1" stop-color="#0e1018"/>
+    </linearGradient>
+    <linearGradient id="violet" gradientUnits="userSpaceOnUse" x1="52" y1="155" x2="156" y2="35">
+      <stop stop-color="#526aff"/>
+      <stop offset=".54" stop-color="#8848ff"/>
+      <stop offset="1" stop-color="#cc94ff"/>
+    </linearGradient>
+    <linearGradient id="blue" gradientUnits="userSpaceOnUse" x1="52" y1="155" x2="156" y2="35">
+      <stop stop-color="#6658ff"/>
+      <stop offset=".52" stop-color="#228cff"/>
+      <stop offset="1" stop-color="#61f7ff"/>
+    </linearGradient>
+  </defs>
+  <rect x="3" y="3" width="250" height="250" rx="59" fill="url(#tile)" stroke="#434755" stroke-width="2"/>
+  <g>
+    <path fill="url(#violet)" d="M185 40H112C93 40 77 48 66 64L40 102Q26 123 40 144L60 174L85 139L76 125L104 85Q109 78 118 78H159Q175 78 185 63L195 48Q200 40 185 40Z"/>
+    <path fill="#101044" opacity=".22" d="M60 174L40 144Q26 123 40 102L66 64Q76 49 95 43Q64 73 76 125L85 139Z"/>
+  </g>
+  <g transform="rotate(180 128 128)">
+    <path fill="url(#blue)" d="M185 40H112C93 40 77 48 66 64L40 102Q26 123 40 144L60 174L85 139L76 125L104 85Q109 78 118 78H159Q175 78 185 63L195 48Q200 40 185 40Z"/>
+    <path fill="#101044" opacity=".22" d="M60 174L40 144Q26 123 40 102L66 64Q76 49 95 43Q64 73 76 125L85 139Z"/>
+  </g>
+</svg>
