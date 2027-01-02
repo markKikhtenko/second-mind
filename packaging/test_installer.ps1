@@ -147,6 +147,34 @@ function Stop-Core {
     }
 }
 
+function Test-InstalledDiagnostics([string]$Marker) {
+    $query = "minutes=15&desktop_version=$CurrentVersion"
+    $check = Invoke-RestMethod -Method Post -Uri "$ApiBaseUrl/api/diagnostics/check?$query" -TimeoutSec 45
+    if ($check.version -ne $CurrentVersion -or $check.components.sqlite.state -ne "ok" -or
+        $check.components.ocr.state -ne "ok" -or $check.components.telegram.state -ne "disabled" -or
+        -not $check.libraries.fastapi -or -not $check.libraries.aiogram -or $check.limited) {
+        throw "Installed diagnostics failed"
+    }
+    $zip = Join-Path $ResolvedTestRoot "diagnostics.zip"
+    Invoke-WebRequest -Method Post -Uri "$ApiBaseUrl/api/diagnostics/report?$query" -OutFile $zip -TimeoutSec 45
+    $archive = [System.IO.Compression.ZipFile]::OpenRead($zip)
+    try {
+        if ($archive.Entries.Count -ne 2) { throw "Unexpected diagnostic files" }
+        foreach ($name in @("summary.txt", "report.json")) {
+            $reader = [System.IO.StreamReader]::new($archive.GetEntry($name).Open())
+            try { $text = $reader.ReadToEnd() } finally { $reader.Dispose() }
+            if (-not $text -or $text.Contains($Marker) -or $text.Contains("Users\") -or
+                $text.Contains("upgrade-marker") -or $text.Contains("telegram_bot_token")) {
+                throw "Invalid diagnostic projection"
+            }
+            if ($name -eq "report.json" -and ($text | ConvertFrom-Json).version -ne $CurrentVersion) {
+                throw "Wrong installed report version"
+            }
+        }
+    } finally { $archive.Dispose() }
+    Write-Host "Installed diagnostics and local archive verified on $CurrentVersion"
+}
+
 function Test-DesktopStartup {
     $desktop = Join-Path $InstallDir "second-mind-desktop\second-mind-desktop.exe"
     $desktopProcess = Start-Process -FilePath $desktop -ArgumentList @(
@@ -203,6 +231,7 @@ try {
     Invoke-RestMethod -Method Patch -Uri "$ApiBaseUrl/api/settings" `
         -ContentType "application/json" `
         -Body '{"setup_completed":true,"automatic_update_checks":true}' | Out-Null
+    Test-InstalledDiagnostics "clean-install-marker"
     Test-DesktopStartup
     Stop-Core
     Uninstall-SecondMind
@@ -284,6 +313,7 @@ try {
             }
         }
         Start-Core $UpgradeData $CurrentVersion
+        Test-InstalledDiagnostics $SavedTask.title
         $Calendar = (Invoke-RestMethod -Uri "$ApiBaseUrl/api/integrations") | Where-Object { $_.id -eq "google-calendar" }
         if ($Calendar.config.timezone -ne "Asia/Tokyo" -or $Calendar.oauth.client_id -ne "upgrade-marker.apps.googleusercontent.com" -or
             -not $Calendar.permissions.read -or $Calendar.permissions.write) {

@@ -144,6 +144,7 @@ class Container:
         self.updates = UpdateService(self.settings, __version__)
         self._llm_warmup_task: asyncio.Task[None] | None = None
         self.llm_warmup_status: dict[str, object] = {"status": "idle"}
+        self.last_diagnostic_tests: dict[str, dict] = {}
 
     async def start(self) -> None:
         await self.db.initialize()
@@ -161,6 +162,7 @@ class Container:
                 await self.telegram.start()
             except Exception as exc:
                 self.telegram.last_error = str(exc)
+                await self.logs.errors.record("telegram", "connection")
 
     async def stop(self) -> None:
         if self._llm_warmup_task and not self._llm_warmup_task.done():
@@ -195,6 +197,7 @@ class Container:
                 self.llm_warmup_status = {"status": "loaded", **result}
             except Exception as exc:
                 self.llm_warmup_status = {"status": "failed", "error": str(exc)}
+                await self.logs.errors.record("llm", "failed")
 
         self._llm_warmup_task = asyncio.create_task(run(), name="llm-warmup")
 

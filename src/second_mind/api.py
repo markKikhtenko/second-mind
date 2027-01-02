@@ -19,6 +19,8 @@ from .automation_api import register_api, rejected
 from .automation_rules import RuleError
 from .config import AppSettings
 from .container import Container
+from .diagnostic_probes import failure_code
+from .diagnostics import register_diagnostics
 from .llm import LLMUnavailable
 from .memory_engine import EmbeddingUnavailable
 from .profile_api import register_profile
@@ -98,25 +100,31 @@ def create_app(container: Container | None = None) -> FastAPI:
         return JSONResponse(status_code=422,content={"detail":str(exc)[:250] if type(exc) is ValueError else "Недопустимые данные"})
 
     @app.exception_handler(LLMUnavailable)
-    async def llm_unavailable(_: Request, exc: LLMUnavailable) -> JSONResponse:
+    async def llm_unavailable(request: Request, exc: LLMUnavailable) -> JSONResponse:
+        if request.url.path not in {"/api/chat", "/api/playground"}:
+            await target.logs.errors.record("llm", failure_code(exc))
         return JSONResponse(status_code=503, content={"detail": explain(exc, "llm"), "component": "llm"})
 
     @app.exception_handler(EmbeddingUnavailable)
     async def embedding_unavailable(_: Request, exc: EmbeddingUnavailable) -> JSONResponse:
+        await target.logs.errors.record("embedding", failure_code(exc))
         return JSONResponse(
             status_code=503, content={"detail": explain(exc, "embeddings"), "component": "embeddings"}
         )
 
     @app.exception_handler(UpdateError)
     async def update_error(_: Request, exc: UpdateError) -> JSONResponse:
+        await target.logs.errors.record("updates", "failed")
         return JSONResponse(status_code=409, content={"detail": str(exc), "component": "updates"})
 
     @app.exception_handler(StorageError)
     async def storage_error(_: Request, exc: StorageError) -> JSONResponse:
+        await target.logs.errors.record("backup", "failed")
         return JSONResponse(status_code=409, content={"detail": str(exc), "component": "storage"})
 
     router = APIRouter(prefix="/api")
 
+    register_diagnostics(router, target)
     register_api(router,target)
     register_media(router,target)
     register_profile(router,target.chat.profile)
@@ -735,8 +743,12 @@ def create_app(container: Container | None = None) -> FastAPI:
     @router.post("/telegram/test")
     async def telegram_test() -> dict[str, Any]:
         try:
-            return await target.telegram.test_connection()
+            profile = await target.telegram.test_connection()
+            target.last_diagnostic_tests["get_me"] = {"time": utcnow(), "state": "ok"}
+            return profile
         except Exception as exc:
+            target.last_diagnostic_tests["get_me"] = {"time": utcnow(), "state": "error"}
+            await target.logs.errors.record("telegram", "connection")
             raise HTTPException(status_code=503, detail=explain(exc, "telegram")) from exc
 
     @router.get("/telegram/outbox")

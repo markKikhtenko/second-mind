@@ -712,3 +712,38 @@ def test_telegram_transcript_toggle_roundtrip(monkeypatch):
     assert (method, path) == ("PATCH", "/settings")
     assert payload["telegram_show_transcript"] is False
     assert payload["telegram_allowed_user_ids"] == [42] and "telegram_token" not in payload
+
+
+def test_offline_desktop_diagnostics(monkeypatch, tmp_path):
+    import json
+    import zipfile
+
+    from second_mind.desktop import DiagnosticsDialog
+
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.No)
+
+    class Offline:
+        def request(self, *args, **kwargs):
+            raise RuntimeError("Core недоступен") from httpx.ConnectError("private-value")
+
+    def wait(dialog):
+        assert QThreadPool.globalInstance().waitForDone(15000)
+        app.processEvents()
+        assert dialog.controls.isEnabled()
+
+    dialog = DiagnosticsDialog(None, Offline())
+    wait(dialog)
+    assert "Ограниченная" in dialog.viewer.toPlainText()
+    assert "Core — Недоступен" in dialog.viewer.toPlainText()
+    dialog.period.setCurrentIndex(3)
+    dialog.run("report")
+    wait(dialog)
+    path, = list((tmp_path / "isolated-user-data" / "diagnostics").glob("*.zip"))
+    with zipfile.ZipFile(path) as z:
+        data = json.loads(z.read("report.json"))
+        assert data["limited"] and data["minutes"] == 10080
+        assert "private-value" not in str(data)
+    recovery = DiagnosticsDialog(None, None, error="Core недоступен private-value")
+    assert "private-value" not in recovery.info
+    assert "connection" in recovery.info

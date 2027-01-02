@@ -811,6 +811,8 @@ class ChatService:
             )
             raise
         except Exception as exc:
+            from .diagnostic_probes import failure_code
+
             outcome = "model_error" if isinstance(exc, LLMUnavailable) else "failed"
             duration = int((time.perf_counter() - started) * 1000)
             await self.logs.add(
@@ -819,6 +821,7 @@ class ChatService:
                 "failed",
                 duration,
                 {"error": type(exc).__name__ if evidence else str(exc)[:1000], "run_id": run_id,
+                 "diagnostic_code": failure_code(exc, generation=True) if isinstance(exc, LLMUnavailable) else "failed",
                  "route": "agent", "llm_calls": attempts[0], "llm_generated": bool(llm_calls),
                  "tool_names": [event.name for event in events]},
             )

@@ -4,6 +4,15 @@ All notable changes follow Keep a Changelog. Versions use Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.10.5] - 2027-01-02
+
+### Diagnostics & Reliability
+
+- Added asynchronous checks in Monitoring, a separate Runtime probe, an explicit generation test with timing and token metrics, and Telegram network and delivery diagnostics.
+- Added a local ZIP with a Russian summary and a machine-readable allowlist of technical data. Desktop can create a limited report when Core is offline.
+- Added a size-limited, rotating error journal with grouped counts, filters, recovery instructions and shortcuts to settings.
+- Extended clean install and upgrade checks to inspect the installed diagnostics archive. No schema migration, new dependencies or automatic uploads. See the [diagnostics guide](docs/diagnostics.md).
+
 ## [0.10.4] - 2027-01-02
 
 ### Fast Commands & Everyday Experience

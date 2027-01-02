@@ -10,6 +10,7 @@ from difflib import SequenceMatcher
 from typing import Any
 
 from .db import Database
+from .diagnostic_log import ErrorLog
 from .schemas import (
     MemoryCreate,
     MemoryUpdate,
@@ -1164,6 +1165,9 @@ class TelegramOutboxRepository:
                 )
 
         await self.db.run(update)
+        await ErrorLog(self.db.path.parent).record(
+            "telegram", "delivery", "error" if final else "warning"
+        )
 
     async def retry(self, outbox_id: str) -> bool:
         return bool(
@@ -1261,6 +1265,10 @@ class ExecutionLogRepository:
     def __init__(self, db: Database) -> None:
         self.db = db
 
+    @property
+    def errors(self) -> ErrorLog:
+        return ErrorLog(self.db.path.parent)
+
     async def add(
         self,
         agent: str,
@@ -1269,6 +1277,14 @@ class ExecutionLogRepository:
         duration_ms: int | None = None,
         details: dict[str, Any] | None = None,
     ) -> None:
+        operation_id = new_id()
+        if status in {"failed", "timeout"}:
+            component = {"chat": "llm", "deliver_reminder": "queues"}.get(
+                action, "backup" if agent == "storage" else "core"
+            )
+            code = "timeout" if status == "timeout" else "failed"
+            await self.errors.record(component, (details or {}).get("diagnostic_code", code),
+                                     operation_id=operation_id)
         safe_details = {
             key: value
             for key, value in (details or {}).items()
@@ -1277,7 +1293,7 @@ class ExecutionLogRepository:
         await self.db.execute(
             """INSERT INTO execution_log
             (id,agent,action,status,duration_ms,details_json,created_at) VALUES (?,?,?,?,?,?,?)""",
-            (new_id(), agent, action, status, duration_ms, _json(safe_details), utcnow()),
+            (operation_id, agent, action, status, duration_ms, _json(safe_details), utcnow()),
         )
 
     async def list(self, limit: int = 100) -> list[dict[str, Any]]:

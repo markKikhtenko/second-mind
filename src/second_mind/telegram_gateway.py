@@ -966,6 +966,8 @@ class TelegramGateway:
                 "processed": int(inbox.get("processed") or 0),
                 "delivered": int(outbox.get("delivered") or 0),
                 "queued": int(outbox.get("queued") or 0),
+                "last_delivered_at": outbox.get("last_delivered_at"),
+                "unsent": int(outbox.get("queued") or 0) + int(outbox.get("failed") or 0),
                 "failed_deliveries": int(outbox.get("failed") or 0),
                 "retries": int(outbox.get("retries") or 0),
                 "outbox": counts,

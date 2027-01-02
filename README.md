@@ -4,9 +4,11 @@
 
 [English documentation](README.en.md) · [Архитектура](docs/architecture.md) · [Интеграции](docs/integration-manager.md) · [Google Calendar](docs/google-calendar.md) · [MCP Client](docs/mcp-client.md) · [Roadmap](ROADMAP.md) · [Безопасность](SECURITY.md)
 
-## Обновление 0.10.4
+## Обновление 0.10.5
 
-[Скачать установщик для Windows](https://github.com/markKikhtenko/second-mind/releases/download/v0.10.4/Second-Mind-Setup-0.10.4.exe) · [Варианты знака и размеры](docs/design/README.md)
+[Скачать установщик для Windows](https://github.com/markKikhtenko/second-mind/releases/download/v0.10.5/Second-Mind-Setup-0.10.5.exe) · [Варианты знака и размеры](docs/design/README.md)
+
+В **Мониторинге** нажмите **Проверить систему**. Если нужна помощь, выберите период и нажмите **Сформировать отчёт**. ZIP останется на компьютере. В **Журнале событий → Журнал ошибок** можно отфильтровать сбои и увидеть, как их устранить. [Как проверить Runtime и Telegram и что входит в архив](docs/diagnostics.md).
 
 В Desktop и Telegram простые поручения выполняются без генерации, embeddings и RAG. Попробуйте «Создай задачу купить молоко», «Давай на пятницу» и «Отмени последнее». Отменяется только последний перенос, пока задача не изменилась. [Примеры и ограничения](docs/telegram.md#быстрые-команды-в-desktop-и-telegram) · [Сравнение версий](docs/testing/v0.10.4.md)
 
@@ -119,7 +121,7 @@
 
 ## Установка Windows
 
-Скачайте `Second-Mind-Setup-0.10.4.exe` из [GitHub Releases](https://github.com/markKikhtenko/second-mind/releases). Python и командная строка не нужны. Установщик включает Core, Desktop, входящий и исходящий MCP, модуль обновления, библиотеку Skills и остальные зависимости.
+Скачайте `Second-Mind-Setup-0.10.5.exe` из [GitHub Releases](https://github.com/markKikhtenko/second-mind/releases). Python и командная строка не нужны. Установщик включает Core, Desktop, входящий и исходящий MCP, модуль обновления, библиотеку Skills и остальные зависимости.
 
 Установщик создаёт ярлык в меню «Пуск», предлагает ярлык рабочего стола и автозапуск Core. При обновлении существующие ярлыки и автозапуск не пересоздаются и не меняются; удалённый пользователем ярлык не возвращается. Программа устанавливается для текущего пользователя, а данные находятся отдельно в `%LOCALAPPDATA%\Second Mind\Second Mind`, поэтому обычная переустановка или удаление приложения их не стирает.
 
@@ -175,7 +177,7 @@ GUI запускает Core отдельным фоновым процессом
 
 Входящий MCP Server использует тот же Tool Registry, строгие схемы и backend-политики, что Desktop и Telegram. Исходящий клиент настраивается в Integration Center; внешние tools имеют namespaced IDs и не назначаются агентам автоматически. Second Mind не вызывает недокументированные API Bionic: совместимость обеспечивается стандартными `SKILL.md`, OpenAI-compatible tool calling LM Studio Runtime и официальным MCP SDK.
 
-## Границы v0.10.4
+## Границы v0.10.5
 
 Релиз не добавляет облачное интеллектуальное ядро, автономное управление компьютером, браузерного агента, микросервисы или серверную СУБД. MCP stdio управляется как дочерний процесс, но не изолируется полноценной Windows sandbox. Реальная Google-интеграция требует OAuth Client пользователя; отсутствие этих данных не подменяется mock-успехом. OCR встроен. Сложные таблицы, рукопись и распознавание мелких символов требуют ручной сверки. Поддержка Vision зависит от Runtime и результата контрольного теста.
 

@@ -36,6 +36,7 @@ try {
         --add-data "skills;skills" `
         --add-data "src/second_mind/tessdata;second_mind/tessdata" `
         --add-data "$WheelRoot/tesserocr.libs;tesserocr.libs" --collect-all pypdfium2_raw `
+        --copy-metadata fastapi --copy-metadata httpx --copy-metadata pydantic --copy-metadata aiogram --copy-metadata mcp --copy-metadata psutil `
         --copy-metadata tesserocr --copy-metadata Pillow --copy-metadata pypdfium2 `
         --copy-metadata openpyxl --copy-metadata et-xmlfile --copy-metadata defusedxml `
         --hidden-import keyring.backends.Windows --hidden-import faster_whisper `
@@ -48,6 +49,7 @@ try {
     & $Python -m PyInstaller --noconfirm --clean --windowed --onedir --name second-mind-desktop `
         --icon packaging/app-icon.ico `
         --add-data "src/second_mind/assets;second_mind/assets" `
+        --copy-metadata PySide6-Essentials --copy-metadata httpx --copy-metadata psutil `
         --hidden-import keyring.backends.Windows packaging/desktop_main.py
     if ($LASTEXITCODE -ne 0) { throw "Desktop build failed with exit code $LASTEXITCODE" }
 

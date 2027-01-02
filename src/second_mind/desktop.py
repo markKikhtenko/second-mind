@@ -33,6 +33,7 @@ from PySide6.QtCore import (
     QUrl,
     Signal,
     Slot,
+    qVersion,
 )
 from PySide6.QtGui import (
     QBrush,
@@ -101,7 +102,9 @@ from PySide6.QtWidgets import (
 
 from . import __version__
 from .attachment_ui import MODES, Center, VisionSettings, combo
-from .config import ConfigManager
+from .config import ConfigManager, default_data_dir
+from .diagnostic_log import COMPONENTS, LEVELS, PERIODS, STATES
+from .diagnostic_report import archive, base_report, describe, save_archive
 from .ui_theme import (
     DARK,
     LIGHT,
@@ -292,7 +295,7 @@ class ApiClient:
         self.base_url = base_url.rstrip("/")
 
     def request(self, method: str, path: str, **kwargs: Any) -> Any:
-        with httpx.Client(timeout=kwargs.pop("timeout", 30)) as client:
+        with httpx.Client(timeout=kwargs.pop("timeout", 30), trust_env=False) as client:
             try:
                 response = client.request(method, f"{self.base_url}/api{path}", **kwargs)
             except httpx.TimeoutException as exc:
@@ -323,6 +326,10 @@ class ApiClient:
                 if detail:
                     diagnostic = f"{diagnostic}: {self._redact_detail(str(detail))}"
                 raise RuntimeError(diagnostic) from exc
+            if path == "/diagnostics/report":
+                if response.headers.get("content-type") != "application/zip":
+                    raise RuntimeError("Core вернул неверный формат отчёта")
+                return response.content
             return None if response.status_code == 204 else response.json()
 
     @staticmethod
@@ -512,18 +519,304 @@ class BasePage(QWidget):
         return button
 
     def retry_check(self, message: str, check: Callable[[], None]) -> None:
-        dialog = QMessageBox(QMessageBox.Icon.Warning, "Проверка подключения", message, parent=self)
-        retry = dialog.addButton("Повторить", QMessageBox.ButtonRole.AcceptRole)
-        dialog.addButton(QMessageBox.StandardButton.Close)
-        dialog.exec()
-        if dialog.clickedButton() == retry:
+        dialog = DiagnosticsDialog(self, self.client, error=message, retry=check)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
             check()
 
     def show_error(self, message: str) -> None:
-        QMessageBox.warning(self, "Second Mind", message)
+        dialog = DiagnosticsDialog(self, self.client, error=message)
+        dialog.exec()
 
     def refresh(self) -> None:
         pass
+
+
+class DiagnosticsDialog(QDialog):
+    """Reuse the desktop worker bridge, including when Core did not start."""
+
+    def __init__(self, parent, client, *, initial="check", error="", retry=None):
+        super().__init__(parent)
+        self.client = client
+        self.setWindowTitle("Диагностика Second Mind")
+        self.resize(900, 630)
+        layout = QVBoxLayout(self)
+        self.controls = QWidget()
+        buttons = QVBoxLayout(self.controls)
+        buttons.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.controls)
+
+        def row():
+            line = QHBoxLayout()
+            buttons.addLayout(line)
+            return line
+
+        def add(line, label, action):
+            button = QPushButton(label)
+            button.setProperty("kind", "secondary")
+            button.clicked.connect(lambda _checked=False: action())
+            line.addWidget(button)
+            return button
+
+        main = row()
+        self.period = QComboBox()
+        for value, text in PERIODS.items():
+            self.period.addItem(text, value)
+        self.period.setCurrentIndex(1)
+        main.addWidget(self.period)
+        if client:
+            add(main, "Проверить систему", lambda: self.run("check"))
+        add(main, "Сформировать отчёт", lambda: self.run("report"))
+        main.addStretch()
+        add(main, "Скопировать техническую информацию", self.copy_info)
+        if client:
+            probes = row()
+            add(probes, "Проверить Runtime", lambda: self.run("runtime"))
+            add(probes, "Тестовый запрос к модели", lambda: self.run("generate"))
+            add(probes, "Telegram · getMe", lambda: self.run("getme"))
+            probes.addStretch()
+        self.component = QComboBox()
+        self.component.addItem("Все компоненты", None)
+        for key, label in COMPONENTS.items():
+            self.component.addItem(label, key)
+        self.level = QComboBox()
+        self.level.addItem("Все уровни", None)
+        for key, label in LEVELS.items():
+            self.level.addItem(label, key)
+        if client:
+            filters = row()
+            filters.addWidget(self.component)
+            filters.addWidget(self.level)
+            add(filters, "Журнал ошибок", lambda: self.run("errors"))
+            filters.addStretch()
+            if parent and hasattr(parent.window(), "open_page"):
+                add(filters, "К настройкам", self.open_settings)
+        if retry:
+            add(main, "Повторить", self.accept)
+        self.status = QLabel()
+        self.status.setWordWrap(True)
+        self.status.setTextFormat(Qt.TextFormat.PlainText)
+        layout.addWidget(self.status)
+        self.viewer = QPlainTextEdit()
+        self.viewer.setReadOnly(True)
+        layout.addWidget(self.viewer, 1)
+        self.info = ""
+        if error:
+            self.status.setText(error[:450])
+            part = self.error_component(error)
+            self.component.setCurrentIndex(max(0, self.component.findData(part)))
+            code = (
+                "timeout"
+                if error == TIMEOUT
+                else "connection"
+                if part in ("core", "telegram", "runtime")
+                else "failed"
+            )
+            self.info = f"Second Mind {__version__} · {part} · {code}\n" + describe(
+                part, dict(state="error", code=code)
+            )
+            self.viewer.setPlainText(self.info)
+        elif initial == "report":
+            self.status.setText(
+                "Выберите период и нажмите «Сформировать отчёт». Архив сохраняется только на этом компьютере."
+            )
+        else:
+            self.run(initial)
+
+    def error_component(self, message):
+        if "Core" in message:
+            return "core"
+        for pattern, key in (
+            ("telegram", "telegram"),
+            ("whisper", "whisper"),
+            ("embedding", "embedding"),
+            ("интеграц", "calendar"),
+            ("lm studio", "runtime"),
+            ("модел", "llm"),
+            ("updates", "updates"),
+            ("storage", "backup"),
+            ("mcp", "mcp"),
+        ):
+            if pattern in message.casefold():
+                return key
+        page = getattr(self.parent().window(), "current_page", "") if self.parent() else ""
+        return {
+            "assistant": "llm",
+            "playground": "llm",
+            "storage": "backup",
+            "integrations": "calendar",
+            "telegram": "telegram",
+            "updates": "updates",
+            "models": "llm",
+        }.get(page, "desktop")
+
+    def open_settings(self):
+        part = self.component.currentData()
+        window = self.parent().window()
+        self.reject()
+        if part in ("ocr", "vision"):
+            window.open_page("models")
+            VisionSettings(window.pages["models"]).exec()
+        elif part in ("calendar", "mcp"):
+            window.open_page("integrations")
+            window.pages["integrations"].tabs.setCurrentIndex(3 if part == "mcp" else 4)
+        elif part in ("backup", "disk", "sqlite"):
+            window.open_page("storage")
+        elif part in ("updates", "automations"):
+            window.open_page(part)
+        else:
+            window.open_page("settings")
+            tab = {
+                "runtime": 1,
+                "llm": 1,
+                "embedding": 1,
+                "vision": 1,
+                "telegram": 2,
+                "whisper": 3,
+            }.get(part, 0)
+            window.pages["settings"].tabs.setCurrentIndex(tab)
+
+    def copy_info(self):
+        if self.info:
+            QApplication.clipboard().setText(self.info)
+            self.status.setText("Техническая информация скопирована.")
+
+    def run(self, action):
+        self.controls.setEnabled(False)
+        self.status.setText("Собираем данные…" if action == "report" else "Выполняем проверку…")
+        params = dict(
+            minutes=self.period.currentData(), desktop_version=__version__, qt_version=qVersion()
+        )
+        filters = {"minutes": params["minutes"]}
+        for key, box in (("component", self.component), ("level", self.level)):
+            if box.currentData():
+                filters[key] = box.currentData()
+        client = self.client
+
+        def operation():
+            if action == "errors":
+                return client.request("GET", "/diagnostics/errors", params=filters)
+            if action == "getme":
+                client.request("POST", "/telegram/test", timeout=60)
+                return "Telegram · getMe — соединение установлено."
+            if action in ("runtime", "generate"):
+                return client.request("POST", f"/diagnostics/{action}", timeout=75)
+            limited = client is None
+            try:
+                if client:
+                    result = client.request(
+                        "POST", f"/diagnostics/{action}", params=params, timeout=35
+                    )
+            except RuntimeError as exc:
+                if not isinstance(exc.__cause__, httpx.RequestError):
+                    raise
+                limited = True
+            if limited:
+                result = base_report(default_data_dir(), limited=True, **params)
+                if action == "report":
+                    result = archive(result)
+            if action == "report":
+                return save_archive(default_data_dir(), result), limited
+            return result
+
+        worker = Worker(operation)
+        bridge = WorkerBridge(
+            worker, lambda value: self.finished_check(action, value), self.failed, self
+        )
+        worker.signals.result.connect(bridge.deliver_result, Qt.ConnectionType.QueuedConnection)
+        worker.signals.error.connect(bridge.deliver_error, Qt.ConnectionType.QueuedConnection)
+        QThreadPool.globalInstance().start(worker)
+
+    def failed(self, message):
+        self.controls.setEnabled(True)
+        self.status.setText(message[:450])
+        self.info = (
+            "Second Mind "
+            + __version__
+            + " · "
+            + describe(self.error_component(message), dict(state="error", code="probe"))
+        )
+        self.viewer.setPlainText(self.info)
+
+    def finished_check(self, action, value):
+        self.controls.setEnabled(True)
+        self.status.setText("Готово")
+        if action == "report":
+            path, limited = value
+            self.status.setText(("Ограниченный отчёт Desktop. " if limited else "") + str(path))
+            if (
+                QMessageBox.question(
+                    self, "Отчёт сохранён", f"{path.name}\nОткрыть папку с архивом?"
+                )
+                == QMessageBox.StandardButton.Yes
+            ):
+                QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.parent)))
+            return
+        if action == "errors":
+            self.info = (
+                "\n\n".join(
+                    f"{local_datetime(e['time'])} · {COMPONENTS[e['component']]} · {LEVELS[e['level']]} · {e['code']} × {e['count']}\n"
+                    f"{e['cause']}. {e['action']}\nПоследняя операция · {e['operation_id']}"
+                    for e in value
+                )
+                or "За выбранный период ошибок по этому фильтру нет."
+            )
+        elif action == "getme":
+            self.info = value
+        elif action == "generate":
+            rows = [describe("llm", value)]
+            for key, label in (
+                ("elapsed_ms", "Время ответа, мс"),
+                ("prompt_tokens", "Токены запроса"),
+                ("completion_tokens", "Токены ответа"),
+                ("total_tokens", "Всего токенов"),
+                ("tokens_per_second", "Генерация, токенов/с"),
+                ("effective_tokens_per_second", "За всё время ответа, токенов/с"),
+            ):
+                if key in value:
+                    rows.append(f"{label} — {value[key]}")
+            self.info = "\n".join(rows)
+        else:
+            checks = value["components"] if action == "check" else value
+            first_issue = next((k for k in COMPONENTS if checks.get(k, {}).get("code")), None)
+            self.component.setCurrentIndex(max(0, self.component.findData(first_issue)))
+            rows = [describe(k, checks[k]) for k in COMPONENTS if k in checks]
+            if value.get("limited"):
+                rows.insert(0, "Ограниченная диагностика Desktop")
+            if "whisper" in checks and "loaded" in checks["whisper"]:
+                rows.append(
+                    "Whisper · модель "
+                    + ("загружена" if checks["whisper"]["loaded"] else "не загружена")
+                )
+            if "queues" in value:
+                q = value["queues"]
+                rows.append(
+                    f"В очереди · запросы — {q['chat']}, индексация — {q['index']}, автоматизации — {q['automations']}, события — {q['events']}"
+                )
+            tg = checks.get("telegram", {})
+            if "inbox" in tg:
+                rows.extend(
+                    [
+                        "",
+                        "Telegram · polling " + ("работает" if tg["polling"] else "остановлен"),
+                        f"Входящие — {tg['inbox']}, с ошибками — {tg['inbox_failed']}. Outbox — {tg['outbox']}, с ошибками — {tg['failed']}.",
+                        f"Не отправлено — {tg['unsent']}. Последняя доставка — {local_datetime(tg['last_delivery']) if tg['last_delivery'] else 'нет данных'}",
+                    ]
+                )
+                for key in ("dns", "tls", "api", "proxy"):
+                    if key in tg:
+                        rows.append(f"{key.upper()} — {STATES.get(tg[key], 'нет данных')}")
+            hw = value.get("hardware", {})
+            for key, label in (
+                ("disk_free_bytes", "Свободно на диске"),
+                ("ram_used_bytes", "Занято RAM"),
+                ("ram_total_bytes", "Всего RAM"),
+            ):
+                if key in hw:
+                    rows.append(f"{label} — {format_bytes(hw[key])}")
+            if "vram_used_mb" in hw and "vram_total_mb" in hw:
+                rows.append(f"VRAM — {hw['vram_used_mb']} / {hw['vram_total_mb']} МиБ")
+            self.info = "\n".join(rows)
+        self.viewer.setPlainText(self.info)
 
 
 class DashboardPage(BasePage):
@@ -536,6 +829,9 @@ class DashboardPage(BasePage):
             "Обзор",
             "Состояние локального ядра, моделей, очередей и ресурсов в реальном времени.",
         )
+        self.details_button = self.button("Подробнее", "logs", lambda: self.show_error(self.summary.text()))
+        self.details_button.hide()
+        self.actions.addWidget(self.details_button)
         self.actions.addWidget(self.button("Обновить", "refresh", self.refresh))
         self.summary = QLabel("Подключение к Core…")
         self.summary.setProperty("role", "muted")
@@ -626,12 +922,14 @@ class DashboardPage(BasePage):
 
     def failed(self, message: str) -> None:
         self._busy = False
+        self.details_button.show()
         self.summary.setText(f"Core недоступен: {message}")
         self.metrics["core"].set_value("Отключён", "Проверьте службу Core")
         self.health_changed.emit({"online": False})
 
     def render(self, data: dict[str, Any]) -> None:
         self._busy = False
+        self.details_button.hide()
         self.health_changed.emit({"online": True, **data})
         self.summary.setText(
             f"Данные локальных компонентов • обновлено {local_datetime(data.get('time'))}"
@@ -970,6 +1268,9 @@ class ChatPage(BasePage):
         self.stage.setProperty("role", "muted")
         self.stage.setWordWrap(True)
         self.stage.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self.error_details = self.button("Подробнее", "logs", lambda: self.show_error(self.last_error))
+        self.error_details.hide()
+        actions.addWidget(self.error_details)
         self.cancel_request = QPushButton("Отменить")
         self.cancel_request.setProperty("kind", "ghost")
         self.cancel_request.setEnabled(False)
@@ -1364,6 +1665,7 @@ class ChatPage(BasePage):
         self.attachments.clear()
         mode=self.mode.currentData()
         self.attachments.hide()
+        self.error_details.hide()
         self.send.setEnabled(False)
         self.cancel_request.setEnabled(False)
         self.stage.setText("Подготовка контекста и обращение к модели…")
@@ -1435,6 +1737,8 @@ class ChatPage(BasePage):
         else:
             self.add_message("assistant", f"**Ошибка выполнения**\n\n{message}")
             self.stage.setText("Запрос завершился с ошибкой")
+            self.last_error = message
+            self.error_details.show()
         self.active_run_id = None
         self.cancel_request.setEnabled(False)
         self.send.setEnabled(True)
@@ -1570,6 +1874,11 @@ class RecordsPage(BasePage):
     ) -> None:
         super().__init__(client, theme, title, subtitle)
         self.endpoint = endpoint
+        if endpoint == "/agent-runs":
+            self.actions.addWidget(self.button("Проверить систему", "shield", self.check_system))
+            self.actions.addWidget(self.button("Сформировать отчёт", "logs", self.create_report))
+        elif endpoint == "/logs":
+            self.actions.addWidget(self.button("Журнал ошибок", "logs", self.error_log))
         self.target_id = None
         self.refresh_id = 0
         self.columns = columns
@@ -1616,6 +1925,15 @@ class RecordsPage(BasePage):
         self.stack.addWidget(self.table)
         self.stack.addWidget(self.empty)
         self.layout.addWidget(self.stack, 1)
+
+    def check_system(self):
+        DiagnosticsDialog(self, self.client).exec()
+
+    def create_report(self):
+        DiagnosticsDialog(self, self.client, initial="report").exec()
+
+    def error_log(self):
+        DiagnosticsDialog(self, self.client, initial="errors").exec()
 
     def request_params(self) -> dict[str, Any]:
         return {}
@@ -6777,7 +7095,7 @@ class MainWindow(QMainWindow):
             "runs": ReadOnlyPage(
                 client,
                 theme,
-                "Мониторинг агентного исполнения",
+                "Мониторинг",
                 "Фактические запуски, выбранные агенты, этапы, время и обращения к модели.",
                 "/agent-runs",
                 [
@@ -6944,15 +7262,15 @@ def main() -> None:
         if index + 1 < len(sys.argv):
             theme.mode = sys.argv[index + 1]
     theme.apply()
-    config = ConfigManager().load()
-    controller = ServiceController(config.api_url)
     try:
+        config = ConfigManager().load()
+        controller = ServiceController(config.api_url)
         controller.start()
+        client = ApiClient(config.api_url)
+        settings = client.request("GET", "/settings")
     except Exception as exc:
-        QMessageBox.critical(None, "Second Mind", str(exc))
+        DiagnosticsDialog(None, None, error="Core недоступен. Можно собрать ограниченный отчёт Desktop.").exec()
         raise SystemExit(1) from exc
-    client = ApiClient(config.api_url)
-    settings = client.request("GET", "/settings")
     if not settings["setup_completed"]:
         wizard = SetupWizard(client, settings)
         if wizard.exec() != QDialog.DialogCode.Accepted:
