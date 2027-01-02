@@ -210,6 +210,8 @@ async def test_approval_and_telegram_update(engine):
     confirm = "/confirm " + response.split("/confirm ")[1].split()[0]
     assert "другому" in await chat(confirm, "43")
     assert "выполнено" in await chat(confirm)
+    assert "привязку" in await chat("/automations")
+    await e.core.chat.profile.configure(False, "42")
     assert "Открытые задачи" in await chat("/automations")
     response = await chat("Измени время открытых задач на 8 утра")
     assert "выполнено" in await chat("/confirm " + response.split("/confirm ")[1].split()[0])

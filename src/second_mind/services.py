@@ -22,6 +22,7 @@ from .adaptive import MUTATION, Experience, intent
 from .agent_engine import AgentEngineStore, ContextManager, RunTrace
 from .attachments import clean
 from .config import AppSettings
+from .fast_commands import DENIED, FastCommands, parse
 from .llm import LLMUnavailable, LMStudioProvider
 from .memory_engine import MemoryEngine
 from .personalization import SECRET, Personalization
@@ -37,6 +38,7 @@ from .runtime_info import audio_runtime_info
 from .schemas import ChatResponse, MemoryCreate, TaskCreate, ToolEvent
 from .storage import StorageManager
 from .tools import SystemTools, ToolContext
+from .user_errors import INTEGRATION, TIMEOUT
 from .vision import check_ram
 
 logger = logging.getLogger(__name__)
@@ -246,14 +248,24 @@ class ChatService:
         state = await self.profile.state()
         owner = self.profile.authorized(state, transport, user_id) and not dry_run
         direct = owner and not evidence and not agent_id
+        parsed = None
+        if not (dry_run or evidence or agent_id or skill_ids) and transport in ("desktop", "telegram"):
+            parsed = parse(text)
         message = await self.conversations.add_message(
             conversation_id,
             "user",
             text,
             transport,
             external_id=external_id,
-            metadata={} if direct else {"untrusted": True},
+            metadata=({"private": True} if parsed else {}) if direct else {"untrusted": True},
         )
+        if parsed:
+            if not owner:
+                return ChatResponse(conversation_id=conversation_id, text=DENIED)
+            commands = FastCommands(self, transport, user_id, conversation_id)
+            page = await commands.handle(parsed, message, state["generation"], started)
+            return ChatResponse(conversation_id=conversation_id, text=page.text,
+                                command_page=page, duration_ms=commands.duration)
         if direct:
             try:
                 from .workspace_chat import handle
@@ -768,7 +780,7 @@ class ChatService:
             return response
         except TimeoutError:
             outcome = "timeout"
-            answer = "Остановил выполнение: истёк таймаут агента."
+            answer = TIMEOUT
             await trace.add("timeout", answer)
             return await self._finish(
                 run_id,
@@ -780,10 +792,11 @@ class ChatService:
                 events,
                 trace,
                 started,
-                llm_calls,
+                attempts[0],
                 prompt_tokens,
                 completion_tokens,
                 status="timeout",
+                generated=bool(llm_calls),
             )
         except asyncio.CancelledError:
             outcome = "cancelled"
@@ -805,12 +818,15 @@ class ChatService:
                 "chat",
                 "failed",
                 duration,
-                {"error": type(exc).__name__ if evidence else str(exc)[:1000], "run_id": run_id},
+                {"error": type(exc).__name__ if evidence else str(exc)[:1000], "run_id": run_id,
+                 "route": "agent", "llm_calls": attempts[0], "llm_generated": bool(llm_calls),
+                 "tool_names": [event.name for event in events]},
             )
             await self.engine.update_run(
                 run_id,
                 stage="failed",
                 status="failed",
+                llm_calls=attempts[0],
                 error=type(exc).__name__ if evidence else str(exc)[:2000],
                 trace_json=json.dumps(trace.items, ensure_ascii=False),
                 finished_at=datetime.now(UTC).isoformat(),
@@ -918,6 +934,7 @@ class ChatService:
         completion_tokens: int,
         status: str = "completed",
         provenance: dict | None = None,
+        generated: bool | None = None,
     ) -> ChatResponse:
         answer = self._validated_answer(answer, events)
         await self.conversations.add_message(
@@ -931,6 +948,9 @@ class ChatService:
             status,
             duration,
             {
+                "route": "agent",
+                "llm_generated": bool(llm_calls) if generated is None else generated,
+                "tool_names": [event.name for event in events],
                 "tools": len(events),
                 "llm_calls": llm_calls,
                 "run_id": run_id,
@@ -1082,6 +1102,12 @@ class ChatService:
                     if result.get("requires_confirmation"):
                         detail = f"требуется подтверждение (код {result.get('approval_id')})"
                     else:
+                        if result.get("timeout"):
+                            lines.append(TIMEOUT)
+                            continue
+                        if event.name.startswith(("integration__", "mcp__")):
+                            lines.append(INTEGRATION)
+                            continue
                         detail = str(result.get("error") or "неизвестная ошибка")
                     lines.append(f"- {event.name}: {detail}.")
             return "\n".join(lines)

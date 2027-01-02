@@ -2,6 +2,8 @@
 
 ## Execution pipeline
 
+For direct Desktop and Telegram requests, Core first checks the owner and matches complete phrases. A fast match uses the registry or asks for clarification. The event log includes route, model generation, call count, tools, duration and outcome. Only the two status questions need runtime metadata. Explicit agent selection, attachments and dry runs stay on their existing paths.
+
 1. The gateway stores the user message in the existing conversation repository.
 2. Deterministic routing handles clear built-in intents; lexical semantic scoring also considers enabled user-agent names and descriptions. A mixed-domain request stays with Personal Agent so it can complete all actions in one model loop.
 3. The Skill Registry scores only Skills assigned to that agent and loads at most four full `SKILL.md` bodies. The rest remain short catalog metadata.

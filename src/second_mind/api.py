@@ -53,6 +53,7 @@ from .storage import StorageError
 from .system import diagnostics, set_windows_autostart
 from .tools import ToolContext
 from .updates import UpdateError
+from .user_errors import explain
 
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 
@@ -98,12 +99,12 @@ def create_app(container: Container | None = None) -> FastAPI:
 
     @app.exception_handler(LLMUnavailable)
     async def llm_unavailable(_: Request, exc: LLMUnavailable) -> JSONResponse:
-        return JSONResponse(status_code=503, content={"detail": str(exc), "component": "llm"})
+        return JSONResponse(status_code=503, content={"detail": explain(exc, "llm"), "component": "llm"})
 
     @app.exception_handler(EmbeddingUnavailable)
     async def embedding_unavailable(_: Request, exc: EmbeddingUnavailable) -> JSONResponse:
         return JSONResponse(
-            status_code=503, content={"detail": str(exc), "component": "embeddings"}
+            status_code=503, content={"detail": explain(exc, "embeddings"), "component": "embeddings"}
         )
 
     @app.exception_handler(UpdateError)
@@ -227,7 +228,9 @@ def create_app(container: Container | None = None) -> FastAPI:
             "telegram_proxy_host",
             "telegram_proxy_port",
         }
-        telegram_changed = bool(telegram_keys & changes.keys()) or any(
+        telegram_changed = any(
+            getattr(target.settings, key) != changes[key] for key in telegram_keys & changes.keys()
+        ) or any(
             value is not None
             for value in (telegram_token, telegram_proxy_username, telegram_proxy_password)
         )
@@ -293,9 +296,15 @@ def create_app(container: Container | None = None) -> FastAPI:
                     target.cancel_llm_warmup()
             if telegram_changed:
                 if candidate.telegram_enabled:
-                    await target.telegram.restart()
+                    try:
+                        await target.telegram.restart()
+                    except Exception as exc:
+                        target.telegram.last_error = target.telegram._safe_error(exc)
+                        raise HTTPException(status_code=503, detail=explain(exc, "telegram")) from exc
                 else:
                     await target.telegram.stop()
+        except HTTPException:
+            raise
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return public_settings(target)
@@ -673,7 +682,7 @@ def create_app(container: Container | None = None) -> FastAPI:
             async with target.model_lock:
                 await target.speech.load()
         except Exception as exc:
-            raise HTTPException(status_code=503, detail=str(exc)) from exc
+            raise HTTPException(status_code=503, detail=explain(exc, "speech")) from exc
         return target.speech.status()
 
     @router.post("/speech/unload")
@@ -691,6 +700,8 @@ def create_app(container: Container | None = None) -> FastAPI:
         path.write_bytes(data)
         try:
             return await target.speech.transcribe(path)
+        except Exception as exc:
+            raise HTTPException(status_code=503, detail=explain(exc, "speech")) from exc
         finally:
             path.unlink(missing_ok=True)
 
@@ -700,7 +711,11 @@ def create_app(container: Container | None = None) -> FastAPI:
 
     @router.post("/telegram/start")
     async def telegram_start() -> dict[str, Any]:
-        await target.telegram.start()
+        try:
+            await target.telegram.start()
+        except Exception as exc:
+            target.telegram.last_error = target.telegram._safe_error(exc)
+            raise HTTPException(status_code=503, detail=explain(exc, "telegram")) from exc
         return await target.telegram.status_snapshot()
 
     @router.post("/telegram/stop")
@@ -710,7 +725,11 @@ def create_app(container: Container | None = None) -> FastAPI:
 
     @router.post("/telegram/restart")
     async def telegram_restart() -> dict[str, Any]:
-        await target.telegram.restart()
+        try:
+            await target.telegram.restart()
+        except Exception as exc:
+            target.telegram.last_error = target.telegram._safe_error(exc)
+            raise HTTPException(status_code=503, detail=explain(exc, "telegram")) from exc
         return await target.telegram.status_snapshot()
 
     @router.post("/telegram/test")
@@ -718,7 +737,7 @@ def create_app(container: Container | None = None) -> FastAPI:
         try:
             return await target.telegram.test_connection()
         except Exception as exc:
-            raise HTTPException(status_code=503, detail=str(exc)) from exc
+            raise HTTPException(status_code=503, detail=explain(exc, "telegram")) from exc
 
     @router.get("/telegram/outbox")
     async def telegram_outbox(
@@ -1078,7 +1097,7 @@ def create_app(container: Container | None = None) -> FastAPI:
         try:
             return await target.integrations.test_google()
         except (PermissionError, RuntimeError, httpx.HTTPError) as exc:
-            raise HTTPException(status_code=503, detail=str(exc)) from exc
+            raise HTTPException(status_code=503, detail=explain(exc, "integration")) from exc
 
     @router.get("/calendar/calendars")
     async def calendar_list() -> dict[str, Any]:

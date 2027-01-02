@@ -1,6 +1,6 @@
 #define MyAppName "Second Mind"
 #ifndef MyAppVersion
-  #define MyAppVersion "0.10.3"
+  #define MyAppVersion "0.10.4"
 #endif
 #define MyAppPublisher "Second Mind Contributors"
 #define MyAppExeName "second-mind-desktop.exe"

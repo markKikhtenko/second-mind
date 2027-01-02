@@ -4,9 +4,11 @@ Second Mind is a local-first personal AI assistant for Windows. It combines an i
 
 [Русская документация](README.md) · [Architecture](docs/architecture.md) · [Storage](docs/storage.md) · [Roadmap](ROADMAP.md) · [Security](SECURITY.md)
 
-## Version 0.10.3
+## Version 0.10.4
 
-[Download for Windows](https://github.com/markKikhtenko/second-mind/releases/download/v0.10.3/Second-Mind-Setup-0.10.3.exe) · [Icon designs and sizes](docs/design/README.md)
+[Download for Windows](https://github.com/markKikhtenko/second-mind/releases/download/v0.10.4/Second-Mind-Setup-0.10.4.exe) · [Icon designs and sizes](docs/design/README.md)
+
+Desktop and Telegram now share a Russian fast command handler. Simple tasks, reminders and lists work offline. Undo is limited to the immediately preceding reschedule of an unchanged task. Set voice transcript visibility under Settings → Telegram. [Offline comparison](docs/testing/v0.10.4.md)
 
 The [Telegram guide](docs/telegram.md) covers the 14 commands, task and goal cards, assignment controls, initiative feedback and optional voice transcripts. Link your allowed Telegram ID in Personalization to use personal lists and buttons. Try /today or /briefing even when the local model is offline.
 
@@ -96,7 +98,7 @@ Version 0.6.0 adds Integration Center, secure desktop OAuth, Google Calendar, an
 
 ## Windows installation
 
-Download `Second-Mind-Setup-0.10.3.exe` from [GitHub Releases](https://github.com/markKikhtenko/second-mind/releases). Python is not required. Setup bundles Core, Desktop, inbound/outbound MCP support, the Skill library, the detached updater and all HTTP, TLS and SOCKS runtime dependencies. Existing shortcuts and autostart state are left untouched during an update.
+Download `Second-Mind-Setup-0.10.4.exe` from [GitHub Releases](https://github.com/markKikhtenko/second-mind/releases). Python is not required. Setup bundles Core, Desktop, inbound/outbound MCP support, the Skill library, the detached updater and all HTTP, TLS and SOCKS runtime dependencies. Existing shortcuts and autostart state are left untouched during an update.
 
 Program files are installed per user. Data remains under `%LOCALAPPDATA%\Second Mind\Second Mind`, so normal reinstall and uninstall preserve the database, attachments and settings.
 

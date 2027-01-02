@@ -97,7 +97,7 @@ async def test_chat_suppresses_duplicate_successful_mutation(container: Containe
             return result
 
     container.chat.llm = RepeatingLLM()  # type: ignore[assignment]
-    response = await container.chat.reply("Создай задачу проверить сеть")
+    response = await container.chat.reply("Создай задачу проверить сеть", agent_id="task")
 
     assert len(await container.tasks.list()) == 1
     assert len(response.tool_events) == 2

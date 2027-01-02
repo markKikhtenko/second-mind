@@ -33,6 +33,7 @@ from .schemas import (
     TaskCreate,
     TaskUpdate,
 )
+from .user_errors import TIMEOUT
 
 
 class CreateTaskArgs(BaseModel):
@@ -308,6 +309,7 @@ class ToolContext:
     run_id: str | None = None
     dry_run: bool = False
     progress: Callable[[str], None] | None = None
+    active_tasks: bool = False
     expected_version: str | None = None
     confirmed_action_id: str | None = None
     reference_datetime: datetime | None = None
@@ -635,6 +637,9 @@ class SystemTools:
                 result = {"ok": False, "error": "Invalid tool arguments", "details": details}
                 await self._record(name, arguments, context, policy, result, started)
                 return result
+            if context.expected_version and name in {"update_task", "complete_task"}:
+                # Carry the observed revision through Desktop and Telegram approval.
+                arguments = {**arguments, "_task_version": context.expected_version}
             approval = await self.control.create_approval(
                 run_id=context.run_id,
                 conversation_id=context.conversation_id,
@@ -680,6 +685,8 @@ class SystemTools:
         except (ValidationError, JSONSchemaValidationError) as exc:
             details = exc.errors() if isinstance(exc, ValidationError) else [str(exc)]
             resolved = {"ok": False, "error": "Invalid tool arguments", "details": details}
+        except TimeoutError:
+            resolved = {"ok": False, "timeout": True, "error": TIMEOUT}
         except Exception as exc:
             resolved = {"ok": False, "error": str(exc)}
         await self._record(name, arguments, context, policy, resolved, started)
@@ -709,7 +716,7 @@ class SystemTools:
             if result.get("ok")
             else "failed"
         )
-        if name in getattr(self,"workspace_names",()):
+        if context.active_tasks or name in getattr(self,"workspace_names",()):
             arguments={}
             result={"ok":result.get("ok")}
         await self.control.record_tool_call(
@@ -729,6 +736,12 @@ class SystemTools:
         approval = await self.control.get_approval(approval_id)
         if not approval or approval["status"] != "pending":
             return {"ok": False, "error": "Pending approval not found"}
+        if approval["tool_name"] in {"update_task", "complete_task"}:
+            revision = approval["arguments"].get("_task_version")
+            if revision:
+                if expected_version and revision != expected_version:
+                    return {"ok": False, "error": "Задача изменилась. Откройте список заново."}
+                expected_version = revision
         if not await self.control.db.execute("UPDATE tool_approvals SET status='approved' WHERE id=? AND status='pending'",(approval_id,)):
             return {"ok":False,"error":"Действие уже обработано"}
         # A local MCP read is redeemed once, in the requesting stdio session.
@@ -798,6 +811,8 @@ class SystemTools:
         return {"ok": task is not None, "task": task, "error": None if task else "Task not found"}
 
     async def _get_tasks(self, raw: BaseModel, context: ToolContext) -> dict[str, Any]:
+        if context.active_tasks:
+            return {"ok": True, "tasks": await self.tasks.active()}
         args = GetTasksArgs.model_validate(raw.model_dump())
         return {"ok": True, "tasks": await self.tasks.list(args.status, args.limit)}
 

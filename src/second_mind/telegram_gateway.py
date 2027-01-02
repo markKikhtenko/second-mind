@@ -8,6 +8,7 @@ import random
 import re
 import socket
 import tempfile
+import time
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
@@ -29,12 +30,14 @@ from aiogram.exceptions import (
 )
 from aiogram.types import BotCommand, CallbackQuery, Message
 
-from . import __version__
 from .config import AppSettings, SecretStore
+from .fast_commands import COMMANDS, DENIED, LIFETIME, STALE, Page, intent, public, short
+from .llm import LLMUnavailable
 from .repositories import InboxRepository, TelegramOutboxRepository
 from .services import ChatService, DocumentService, SpeechService
 from .telegram_formatting import format_telegram_message
-from .telegram_ui import COMMANDS, DENIED, LIFETIME, STALE, Page, TelegramUI, intent, public, short
+from .telegram_ui import TelegramUI, keyboard
+from .user_errors import explain
 
 MAX_DELIVERY_ATTEMPTS = 8
 NETWORK_RETRY_DELAYS = (2.0, 4.0, 8.0)
@@ -269,29 +272,11 @@ class TelegramGateway:
             cancelled = self.chat.cancel_conversation(conversation_id)
             return "Активный запрос отменён." if cancelled else "Активного запроса нет."
         if command == "/status":
-            llm = {}
-            with suppress(Exception):
-                async with asyncio.timeout(4):
-                    llm = await self.chat.llm.health()
-            metrics = await self.status_snapshot()
             ui = TelegramUI(self.chat, user_id, conversation_id)
-            active = "нет доступа"
-            if await ui.owner() is not None:
-                with suppress(PermissionError):
-                    await ui.read("list_assignments")
-                    count = await ui.db.fetch_one(
-                        "SELECT count(*) AS n FROM assignments WHERE status NOT IN ('completed','cancelled','stale')"
-                    )
-                    active = str(count["n"])
-            model = llm.get("current_model") or self.settings.llm_model or "не выбрана"
-            return (
-                f"**Second Mind v{__version__}**\nCore · работает\n"
-                f"Runtime · {'доступен' if llm.get('available') else 'недоступен'}\n"
-                f"Модель · {short(model)}\n"
-                f"Telegram · {'на связи' if metrics['api_available'] else 'нет подтверждения'}\n"
-                f"Активных поручений · {active}\n"
-                f"Доставка · в очереди {metrics['queued']}, ошибок {metrics['failed_deliveries']}"
-            )
+            started = time.perf_counter()
+            page = await ui.status()
+            await ui.record("status", started)
+            return page.text
         if command.startswith("/"):
             return "Неизвестная команда. Используйте /help."
         return None
@@ -481,19 +466,17 @@ class TelegramGateway:
     async def _respond(self, item, ui, text, attachment_ids, progress):
         payload = item["payload"]
         action = payload.get("callback")
-        view = None if attachment_ids else intent(text)
         command, _, key = text.strip().partition(" ")
         command = command.split("@")[0].casefold()
         if command in ("/confirm", "/deny", "/подтвердить", "/отклонить") and not attachment_ids:
             action = dict(approval=key.strip(), confirm=command in ("/confirm", "/подтвердить"))
-        if view or action:
-            if await ui.owner() is None:
+        if action:
+            generation = await ui.owner()
+            if generation is None:
                 return Page(DENIED)
-            if action:
-                if "approval" in action:
-                    return await ui.resolve(action)
-                return await ui.render(action)
-            return await ui.render(dict(view=view))
+            page = await ui.resolve(action) if "approval" in action else await ui.render(action)
+            await ui.save(page, generation)
+            return page
         if not text:
             return Page("Поддерживаются текст, голос, изображения и документы.")
         result = await self.chat.reply(
@@ -505,7 +488,7 @@ class TelegramGateway:
             external_id=str(item["external_id"]),
             progress=lambda stage: progress.update(stage=stage),
         )
-        return await ui.reply(result)
+        return getattr(result, "command_page", None) or await ui.reply(result)
 
     async def _finish(self, item, ui, page, generation, edit):
         item_id = item["id"]
@@ -603,6 +586,11 @@ class TelegramGateway:
                 system_answer = await self._system_command(text, chat_id, user_id)
                 if system_answer is not None:
                     await self.inbox.mark_processing_stage(item_id, "completed", "completed")
+                    if text.split()[0].split("@")[0].casefold() != "/new":
+                        conversation = await self.outbox.conversation_id(str(chat_id))
+                        await self.chat.conversations.add_message(
+                            conversation, "assistant", system_answer, "telegram", metadata={"private": True}
+                        )
                     await self._queue_response(item_id, chat_id, user_id, system_answer)
                     return
             if "callback" not in payload:
@@ -732,11 +720,8 @@ class TelegramGateway:
                 type(exc).__name__,
                 error,
             )
-            user_message = (
-                "Локальная модель пока недоступна. Попробуйте позже."
-                if exc.__class__.__name__ == "LLMUnavailable"
-                else "Не удалось обработать запрос. Подробности сохранены в журнале диагностики."
-            )
+            component = "speech" if stage == "transcribe" else "telegram" if stage == "download" else "llm" if isinstance(exc, LLMUnavailable) else None
+            user_message = explain(exc, component)
             await self._failure_response(item, progress, generation, user_message)
         finally:
             if typing_task:
@@ -855,13 +840,13 @@ class TelegramGateway:
             ui = TelegramUI(self.chat, chat_id, screen["conversation"])
             if await ui.owner() != screen["generation"]:
                 raise PermissionError("Привязка Telegram изменилась")
-        keyboard = (
-            Page.keyboard(screen.get("rows")) if screen.get("expires", "") > self._now() else None
+        markup_rows = (
+            keyboard(screen.get("rows")) if screen.get("expires", "") > self._now() else None
         )
         chunks = format_telegram_message(public(str(item["markdown_text"])))
         delivered_chunks = int(item.get("delivered_chunks") or 0)
         for index, chunk in enumerate(chunks[delivered_chunks:], delivered_chunks):
-            markup = keyboard if index == len(chunks) - 1 else None
+            markup = markup_rows if index == len(chunks) - 1 else None
             edit = screen.get("edit") if not index else None
             message_id = await self._deliver_chunk(
                 chat_id, chunk.text, chunk.parse_mode, markup, edit

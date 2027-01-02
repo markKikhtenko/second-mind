@@ -304,6 +304,7 @@ class LMStudioProvider:
                 "current_model_status": (
                     selected_model.get("status") if selected_model else "unavailable"
                 ),
+                "loaded_models": [item["key"] for item in loaded],
                 "loaded": bool(selected_model and selected_model.get("status") == "loaded"),
                 "last_warmup": self.last_warmup,
                 "error": None,

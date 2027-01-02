@@ -4,6 +4,15 @@ All notable changes follow Keep a Changelog. Versions use Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.10.4] - 2027-01-02
+
+### Fast Commands & Everyday Experience
+
+- Shared Russian fast commands across Desktop and Telegram for tasks, reminders, deadlines, lists and system status. Added conversational follow-ups, guarded number selection and undo for the most recent direct reschedule.
+- Added a Desktop switch for Telegram voice transcripts, actionable service errors and safe retries for connection checks.
+- Added route, generation, model calls, tools and results to the event log. Fast commands skip inference, embedding and retrieval.
+- Extended upgrade tests for Telegram preferences and Google Calendar configuration. No database migration or new dependency. See the [offline comparison](docs/testing/v0.10.4.md).
+
 ## [0.10.3] - 2027-01-01
 
 ### Telegram UX Improvements

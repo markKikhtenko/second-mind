@@ -133,6 +133,7 @@ class Container:
             self.speech,
             self.document_service,
         )
+        self.chat.telegram_status = self.telegram.status_snapshot
         self.tools.telegram_sender = self.telegram.send
         self.scheduler = SchedulerService(self.reminders, self.logs, self.storage)
         self.automations = ProactiveEngine(self)

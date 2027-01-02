@@ -242,12 +242,14 @@ try {
         $SavedEntry = Invoke-RestMethod -Method Put -Uri "$ApiBaseUrl/api/profile/entries" `
             -ContentType "application/json" -Body '{"category":"style","kind":"preference","value":"Concise answers","confirm":true}'
         Invoke-RestMethod -Method Patch -Uri "$ApiBaseUrl/api/settings" `
-            -ContentType "application/json" -Body '{"setup_completed":true,"llm_model":"upgrade-marker","llm_warmup_on_start":false,"telegram_allowed_user_ids":[123456]}' | Out-Null
+            -ContentType "application/json" -Body '{"setup_completed":true,"llm_model":"upgrade-marker","llm_warmup_on_start":false,"telegram_allowed_user_ids":[123456],"telegram_show_transcript":true}' | Out-Null
         if ($TestShortcutIdentity) {
             # Only the disposable Actions runner may write a Credential Manager fixture.
             Invoke-RestMethod -Method Patch -Uri "$ApiBaseUrl/api/settings" `
                 -ContentType "application/json" -Body '{"telegram_token":"upgrade-test-placeholder"}' | Out-Null
         }
+        Invoke-RestMethod -Method Put -Uri "$ApiBaseUrl/api/integrations/google-calendar" `
+            -ContentType "application/json" -Body '{"client_id":"upgrade-marker.apps.googleusercontent.com","read":true,"write":false,"timezone":"Asia/Tokyo"}' | Out-Null
         $UpgradeDatabase = Join-Path $UpgradeData "second-mind.db"
         if (-not (Test-Path -LiteralPath $UpgradeDatabase)) {
             throw "Previous version did not create its database in the isolated profile."
@@ -282,6 +284,11 @@ try {
             }
         }
         Start-Core $UpgradeData $CurrentVersion
+        $Calendar = (Invoke-RestMethod -Uri "$ApiBaseUrl/api/integrations") | Where-Object { $_.id -eq "google-calendar" }
+        if ($Calendar.config.timezone -ne "Asia/Tokyo" -or $Calendar.oauth.client_id -ne "upgrade-marker.apps.googleusercontent.com" -or
+            -not $Calendar.permissions.read -or $Calendar.permissions.write) {
+            throw "Upgrade did not preserve calendar configuration."
+        }
         $Workspace = Invoke-RestMethod -Uri "$ApiBaseUrl/api/workspace"
         if ($Workspace.background.settings.mode -ne "reactive" -or $Workspace.goals.Count -ne 1 -or
             $Workspace.goals[0].id -ne $SavedGoal.id -or $Workspace.goals[0].task -notcontains $SavedTask.id) {
@@ -309,7 +316,7 @@ try {
             throw "Upgrade did not preserve settings."
         }
         if ($settings.llm_model -ne "upgrade-marker" -or $settings.llm_warmup_on_start -or
-            $settings.telegram_allowed_user_ids -notcontains 123456) {
+            $settings.telegram_allowed_user_ids -notcontains 123456 -or -not $settings.telegram_show_transcript) {
             throw "Upgrade did not preserve model and Telegram configuration."
         }
         Stop-Core

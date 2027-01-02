@@ -214,6 +214,7 @@ class ToolEvent(BaseModel):
 
 
 class ChatResponse(BaseModel):
+    command_page: Any = Field(None, exclude=True)
     automation_approval: str | None = Field(None, exclude=True)
     feedback_available: bool = False
     conversation_id: str

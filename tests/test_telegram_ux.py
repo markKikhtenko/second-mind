@@ -11,8 +11,8 @@ from aiogram.types import CallbackQuery, Chat, Message, User, Voice
 
 from second_mind import __version__
 from second_mind.container import Container
+from second_mind.fast_commands import COMMANDS, DENIED, QUICK, STALE, UUID, intent
 from second_mind.schemas import ProjectCreate, TaskCreate, TaskUpdate
-from second_mind.telegram_ui import COMMANDS, DENIED, QUICK, STALE, UUID, intent
 
 NOW = datetime(2027, 1, 1, 12, tzinfo=UTC)
 
@@ -100,7 +100,7 @@ async def bot(container):
 
 async def test_menu_and_quick_replies_without_llm(bot, monkeypatch):
     core = bot.core
-    monkeypatch.setattr(core.chat, "reply", AsyncMock(side_effect=AssertionError))
+    monkeypatch.setattr(core.llm, "complete", AsyncMock(side_effect=AssertionError))
     monkeypatch.setattr(core.llm, "health", AsyncMock(side_effect=OSError))
     assert list(COMMANDS) == [
         "start",
@@ -127,7 +127,7 @@ async def test_menu_and_quick_replies_without_llm(bot, monkeypatch):
             assert __version__ in reply and "недоступен" in reply and "поручений" in reply
     for question in QUICK:
         assert "Не удалось" not in await bot.ask(question.capitalize() + "?")
-    core.chat.reply.assert_not_called()
+    core.llm.complete.assert_not_called()
     assert intent("Какие планы? Сравни с прошлой неделей.") is None
 
 
@@ -406,3 +406,18 @@ async def test_legacy_approval_is_bound_to_sender_and_conversation(bot):
     assert "выполнено" in await bot.ask("/confirm " + row["id"])
     await bot.ask("/confirm " + row["id"])
     assert len(await c.tasks.list()) == 1
+
+
+async def test_fast_text_and_inline_context(bot):
+    c = bot.core
+    await c.agent_engine.set_tool_policy("task", "create_task", "confirm")
+    assert "Подтвердите" in await bot.ask("Создай задачу купить молоко")
+    assert not await c.tasks.active()
+    await bot.press("Подтвердить")
+    await bot.ask("Покажи задачи")
+    await bot.press("Подробнее")
+    assert "перенесена" in await bot.ask("Давай на пятницу")
+    assert "восстановлен" in await bot.ask("Отмени последнее")
+    await bot.ask("/help")
+    assert "Какую" in await bot.ask("Сделал")
+    assert len(await c.tasks.active()) == 1

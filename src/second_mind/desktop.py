@@ -115,6 +115,7 @@ from .ui_theme import (
     stylesheet,
     svg_icon,
 )
+from .user_errors import EMBEDDINGS, INTEGRATION, TELEGRAM, TIMEOUT, WHISPER
 
 # Historical value used by v0.4.x. It is intentionally permanent: changing it
 # would break Windows taskbar/Start identity during an in-place update.
@@ -174,7 +175,26 @@ STATUS_LABELS = {
     "processed": "Обработано",
     "failed": "Ошибка",
     "indexed": "Проиндексирован",
+    "clarification": "Уточнение",
+    "pending_confirmation": "Ожидает подтверждения",
+    "denied": "Нет доступа",
+    "unchanged": "Без изменений",
 }
+
+
+def execution_route(details):
+    if not details or not details.get("route"):
+        return "—"
+    route = "Быстрая команда" if details["route"] == "fast" else "Агент"
+    generated = "да" if details["llm_generated"] else "нет"
+    return f"{route} · генерация LLM {generated} · вызовов {details['llm_calls']}"
+
+
+def execution_tools(details):
+    if not details:
+        return "—"
+    names = details.get("tool_names", details.get("tools"))
+    return (", ".join(names) or "—") if isinstance(names, list) else "—"
 
 
 def human_status(value: Any) -> str:
@@ -273,15 +293,30 @@ class ApiClient:
 
     def request(self, method: str, path: str, **kwargs: Any) -> Any:
         with httpx.Client(timeout=kwargs.pop("timeout", 30)) as client:
-            response = client.request(method, f"{self.base_url}/api{path}", **kwargs)
+            try:
+                response = client.request(method, f"{self.base_url}/api{path}", **kwargs)
+            except httpx.TimeoutException as exc:
+                raise RuntimeError(TIMEOUT) from exc
+            except httpx.RequestError as exc:
+                raise RuntimeError("Core недоступен. Запустите Core в настройках приложения.") from exc
             try:
                 response.raise_for_status()
             except httpx.HTTPStatusError as exc:
+                payload = None
                 try:
                     payload = response.json()
                     detail = payload.get("detail") if isinstance(payload, dict) else None
                 except ValueError:
                     detail = None
+                if response.status_code in (408, 504):
+                    raise RuntimeError(TIMEOUT) from exc
+                if response.status_code == 503 and isinstance(payload, dict):
+                    if detail in (TELEGRAM, TIMEOUT) or payload.get("component") in {"llm", "embeddings"}:
+                        raise RuntimeError(detail) from exc
+                    for prefix, hint in (("/telegram/", TELEGRAM), ("/speech/", WHISPER),
+                                         ("/integrations/", INTEGRATION), ("/calendar/", INTEGRATION)):
+                        if path.startswith(prefix):
+                            raise RuntimeError(TIMEOUT if detail == TIMEOUT else hint) from exc
                 safe_path = f"/api{path.partition('?')[0]}"
                 reason = f" {response.reason_phrase}" if response.reason_phrase else ""
                 diagnostic = f"{method.upper()} {safe_path} — HTTP {response.status_code}{reason}"
@@ -476,6 +511,14 @@ class BasePage(QWidget):
         button.clicked.connect(lambda _checked=False: callback())
         return button
 
+    def retry_check(self, message: str, check: Callable[[], None]) -> None:
+        dialog = QMessageBox(QMessageBox.Icon.Warning, "Проверка подключения", message, parent=self)
+        retry = dialog.addButton("Повторить", QMessageBox.ButtonRole.AcceptRole)
+        dialog.addButton(QMessageBox.StandardButton.Close)
+        dialog.exec()
+        if dialog.clickedButton() == retry:
+            check()
+
     def show_error(self, message: str) -> None:
         QMessageBox.warning(self, "Second Mind", message)
 
@@ -606,14 +649,14 @@ class DashboardPage(BasePage):
             "Доступен" if llm.get("available") else "Недоступен",
             f"Моделей: {llm.get('models', 0)}"
             if llm.get("available")
-            else str(llm.get("error", "")),
+            else "Запустите сервер в LM Studio и проверьте порт.",
         )
         self.metrics["model"].set_value(
             str(llm.get("current_model") or "Не выбрана"),
             {
                 "loaded": "Загружена в Runtime",
                 "loading": "Загружается в Runtime",
-                "available": "Доступна, но не загружена",
+                "available": "Загрузите модель в LM Studio",
                 "unavailable": "Недоступна",
             }.get(
                 str(llm.get("current_model_status")),
@@ -2333,7 +2376,7 @@ class MemoryPage(BasePage):
         position.restore()
         if search:
             metrics = search.get("metrics") or {}
-            fallback = f"; embeddings: {search.get('embedding_error')}" if search.get("embedding_error") else ""
+            fallback = " · " + EMBEDDINGS if search.get("embedding_error") else ""
             self.knowledge_hint.setText(
                 f"Режим: {search.get('mode')}; найдено: {metrics.get('found', len(rows))}; "
                 f"поиск: {metrics.get('search_ms', 0)} мс{fallback}"
@@ -4074,6 +4117,7 @@ class TelegramPage(BasePage):
                 "Telegram",
                 f"Соединение установлено.\nБот: @{result.get('username') or 'без имени'}",
             ),
+            lambda message: self.retry_check(message, self.test_connection),
         )
 
     def render(self, result: dict[str, Any]) -> None:
@@ -4088,7 +4132,7 @@ class TelegramPage(BasePage):
         )
         self.users_card.set_value(str(result.get("allowed_users", 0)), "Allowlist")
         self.error.setText(
-            f"Последняя ошибка: {result['last_error']}"
+            TELEGRAM
             if result.get("last_error")
             else "Ошибок соединения нет."
         )
@@ -4582,7 +4626,7 @@ class IntegrationsPage(BasePage):
                 integration.get("state"),
                 oauth.get("status") or integration.get("auth_method"),
                 ", ".join(key for key, enabled in integration.get("permissions", {}).items() if enabled) or "—",
-                integration.get("last_error") or "—",
+                INTEGRATION if integration.get("last_error") else "—",
             )
             for column, rendered in enumerate(connected_values):
                 item = QTableWidgetItem(str(rendered or "—"))
@@ -4607,7 +4651,7 @@ class IntegrationsPage(BasePage):
                 server.get("state"),
                 f"{server.get('enabled_tool_count', 0)} / {server.get('tool_count', 0)}",
                 "Да" if server.get("executable_approved") else "Нет",
-                server.get("last_error") or "—",
+                INTEGRATION if server.get("last_error") else "—",
             )
             for column, rendered in enumerate(values):
                 item = QTableWidgetItem(str(rendered or "—"))
@@ -4737,6 +4781,7 @@ class IntegrationsPage(BasePage):
                 ),
                 self.refresh(),
             ),
+            lambda message: self.retry_check(message, self.test_google),
         )
 
     def revoke_google(self) -> None:
@@ -5462,6 +5507,7 @@ class SettingsPage(BasePage):
         self.telegram_token.setEchoMode(QLineEdit.EchoMode.Password)
         self.allowed_ids = QLineEdit()
         self.allowed_ids.setPlaceholderText("123456789, 987654321")
+        self.telegram_show_transcript = QCheckBox("Показывать расшифровку голосовых сообщений")
         self.telegram_enabled = QCheckBox("Запускать Telegram вместе с Core")
         self.telegram_proxy_mode = QComboBox()
         self.telegram_proxy_mode.addItem("Прямое подключение", "direct")
@@ -5478,6 +5524,7 @@ class SettingsPage(BasePage):
         form.addRow("Bot token", self.telegram_token)
         form.addRow("Разрешённые User ID", self.allowed_ids)
         form.addRow("Шлюз", self.telegram_enabled)
+        form.addRow("Голос", self.telegram_show_transcript)
         form.addRow("Подключение", self.telegram_proxy_mode)
         form.addRow("Адрес прокси", self.telegram_proxy_host)
         form.addRow("Порт прокси", self.telegram_proxy_port)
@@ -5613,6 +5660,7 @@ class SettingsPage(BasePage):
         self.allowed_ids.setText(
             ", ".join(str(item) for item in value.get("telegram_allowed_user_ids", []))
         )
+        self.telegram_show_transcript.setChecked(bool(value.get("telegram_show_transcript")))
         self.telegram_enabled.setChecked(bool(value.get("telegram_enabled")))
         self.telegram_proxy_mode.setCurrentIndex(
             max(0, self.telegram_proxy_mode.findData(value.get("telegram_proxy_mode", "direct")))
@@ -5728,6 +5776,7 @@ class SettingsPage(BasePage):
         payload: dict[str, Any] = {
             "telegram_allowed_user_ids": ids,
             "telegram_enabled": self.telegram_enabled.isChecked(),
+            "telegram_show_transcript": self.telegram_show_transcript.isChecked(),
             "telegram_proxy_mode": self.telegram_proxy_mode.currentData(),
             "telegram_proxy_host": self.telegram_proxy_host.text().strip() or None,
             "telegram_proxy_port": (
@@ -5815,10 +5864,11 @@ class SettingsPage(BasePage):
                 f"загружено — {result.get('loaded_language_models', 0)}, "
                 f"embedding — {result.get('embedding_models', 0)}."
             ),
-            lambda message: self.model_status.setText(f"Ошибка подключения: {message}"),
+            lambda message: (self.model_status.setText(message),
+                             self.retry_check(message, self.test_llm_connection)),
         )
 
-    def test_embedding_connection(self) -> None:
+    def test_embedding_connection(self, *, retry=False) -> None:
         self.model_status.setText("Проверка embedding-модели…")
         payload = {
             "llm_base_url": self.llm_url.text().strip(),
@@ -5826,7 +5876,8 @@ class SettingsPage(BasePage):
         }
 
         def check() -> dict[str, Any]:
-            self.client.request("PATCH", "/settings", json=payload)
+            if not retry:
+                self.client.request("PATCH", "/settings", json=payload)
             return self.client.request("GET", "/embeddings/connection", timeout=120)
 
         self.work(
@@ -5835,7 +5886,8 @@ class SettingsPage(BasePage):
                 f"Embedding-модель доступна: {result.get('model')}; "
                 f"размерность {result.get('dimension')}; {result.get('elapsed_ms')} мс."
             ),
-            lambda message: self.model_status.setText(f"Embedding-модель недоступна: {message}"),
+            lambda message: (self.model_status.setText(message),
+                             self.retry_check(message, lambda: self.test_embedding_connection(retry=True))),
         )
 
     def warmup_llm(self) -> None:
@@ -5852,11 +5904,11 @@ class SettingsPage(BasePage):
             lambda message: self.model_status.setText(f"Ошибка прогрева: {message}"),
         )
 
-    def test_telegram(self) -> None:
+    def test_telegram(self, *, retry=False) -> None:
         token = self.telegram_token.text().strip()
 
         def operation() -> dict[str, Any]:
-            if token:
+            if token and not retry:
                 self.client.request("PATCH", "/settings", json={"telegram_token": token})
             return self.client.request("POST", "/telegram/test", timeout=30)
 
@@ -5866,7 +5918,8 @@ class SettingsPage(BasePage):
             lambda result: self.telegram_test_status.setText(
                 f"Соединение установлено: @{result.get('username') or 'бот'}"
             ),
-            lambda message: self.telegram_test_status.setText(f"Ошибка: {message}"),
+            lambda message: (self.telegram_test_status.setText(message),
+                             self.retry_check(message, lambda: self.test_telegram(retry=True))),
         )
 
     def speech_payload(self) -> dict[str, Any]:
@@ -5905,7 +5958,7 @@ class SettingsPage(BasePage):
     def speech_failed(self, message: str) -> None:
         self.speech_progress.setRange(0, 100)
         self.speech_progress.setValue(0)
-        self.speech_status.setText(f"Ошибка загрузки: {message}")
+        self.speech_status.setText(TIMEOUT if message == TIMEOUT else WHISPER)
 
     def unload_speech(self) -> None:
         self.work(
@@ -6754,6 +6807,8 @@ class MainWindow(QMainWindow):
                     ("created_at", "Время", local_datetime),
                     ("agent", "Компонент", None),
                     ("action", "Действие", lambda value: str(value).replace("_", " ")),
+                    ("details", "Маршрут и модель", execution_route),
+                    ("details", "Инструменты", execution_tools),
                     ("status", "Статус", human_status),
                     (
                         "duration_ms",

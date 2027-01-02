@@ -693,3 +693,22 @@ def test_sorted_task_table_keeps_record_and_scroll():
     page.render([dict(r, title="Изменено") if r["id"] == key else r for r in reversed(rows)])
     assert page.selected()["id"] == key
     assert bar.value() == 23
+
+
+def test_telegram_transcript_toggle_roundtrip(monkeypatch):
+    app = QApplication.instance() or QApplication([])
+    client = FakeClient()
+    page = SettingsPage(client, ThemeManager(app), FakeController())
+    page.render({"telegram_show_transcript": True, "telegram_allowed_user_ids": [42]})
+    assert page.telegram_show_transcript.isChecked()
+    page.telegram_show_transcript.click()
+    calls = []
+    monkeypatch.setattr(
+        client, "request", lambda method, path, json: calls.append((method, path, json))
+    )
+    monkeypatch.setattr(page, "work", lambda job, done: job())
+    page.save_telegram()
+    method, path, payload = calls.pop()
+    assert (method, path) == ("PATCH", "/settings")
+    assert payload["telegram_show_transcript"] is False
+    assert payload["telegram_allowed_user_ids"] == [42] and "telegram_token" not in payload

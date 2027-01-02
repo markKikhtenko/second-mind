@@ -255,7 +255,7 @@ async def test_orchestrator_executes_russian_task_and_reports_trace(container: C
         ]
     )
     container.chat.llm = fake  # type: ignore[assignment]
-    response = await container.chat.reply("Создай задачу: подготовить отчёт")
+    response = await container.chat.reply("Создай задачу: подготовить отчёт", agent_id="task")
 
     assert response.agent_id == "task"
     assert "task-extraction" in response.skills
